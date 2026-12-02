@@ -317,15 +317,31 @@ export async function gitAction(p: Project, action: string, b: Record<string, un
 			return gitOk(p, ["commit", "-m", msg]);
 		}
 		case "branches": {
-			const out = await gitOk(p, ["branch", "--all", "--format=%(HEAD)%09%(refname:short)%09%(upstream:short)"]);
-			return out.trim().split("\n").filter(Boolean).map((l) => {
-				const [head, name, up] = l.split("\t");
-				return { current: head === "*", name, upstream: up || undefined, remote: name.startsWith("remotes/") || name.includes("/") && !up && !name.startsWith("refs") };
-			});
+			const out = await gitOk(p, ["for-each-ref", "--format=%(HEAD)%09%(refname)%09%(upstream:short)%09%(symref)", "refs/heads", "refs/remotes"]);
+			const remotes = (await gitOk(p, ["remote"])).trim().split("\n").filter(Boolean).sort((a, b) => b.length - a.length);
+			const refs = out.split("\n").filter(Boolean).map((line) => {
+				const [head, ref, up, symref] = line.split("\t");
+				return { head, ref, up, symref };
+			}).filter((r) => !r.symref);
+			const locals = refs.filter((r) => r.ref.startsWith("refs/heads/")).map((r) => ({
+				current: r.head === "*", name: r.ref.slice("refs/heads/".length), upstream: r.up || undefined, remote: false,
+			}));
+			const localNames = new Set(locals.map((b) => b.name));
+			const upstreams = new Set(locals.map((b) => b.upstream));
+			return [...locals, ...refs.filter((r) => r.ref.startsWith("refs/remotes/")).map((r) => {
+				const name = r.ref.slice("refs/remotes/".length);
+				const remote = remotes.find((r) => name.startsWith(`${r}/`)) ?? name.split("/")[0];
+				const localName = name.slice(remote.length + 1);
+				return { current: false, name, upstream: r.up || undefined, remote: true, localName, hasLocal: localNames.has(localName) || upstreams.has(name) };
+			})];
 		}
 		case "checkout": {
 			const name = String(b.branch ?? "");
 			if (!/^[\w./-]+$/.test(name) || name.startsWith("-")) throw new CodeError(400, tr("分支名稱不合法"));
+			if (b.track === true || b.track === "1" || b.track === "true") {
+				if ((await git(p, ["show-ref", "--verify", "--quiet", `refs/remotes/${name}`])).code !== 0) throw new CodeError(400, tr("找不到遠端分支"));
+				return gitOk(p, ["switch", "--track", name]);
+			}
 			return gitOk(p, b.create ? ["switch", "-c", name] : ["switch", name]);
 		}
 		case "pull":

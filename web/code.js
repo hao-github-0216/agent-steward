@@ -3233,13 +3233,15 @@
 		const authNote = g.autoFetch?.authFailed ? `<div class="hint git-sub">${tr("自動抓取已停止：登入遠端失敗（{error}）。手動按「抓取」成功後會恢復。", { error: esc(g.autoFetch.authFailed) })}</div>` : "";
 		const fetchedMinutes = g.autoFetch?.at ? Math.floor((Date.now() - new Date(g.autoFetch.at).getTime()) / 60000) : null;
 		const syncTitle = fetchedMinutes === null ? "" : tr("上次抓取：{time}", { time: fetchedMinutes < 1 ? tr("剛剛") : tr("{n} 分鐘前", { n: fetchedMinutes }) });
-		let branches = [];
+		let all = [];
 		const key = cp();
-		try { branches = (await gitPost("branches")).out.filter((b) => !b.name.startsWith("origin/") && !b.name.startsWith("remotes/")); } catch {}
+		try { all = (await gitPost("branches")).out; } catch {}
 		if (cp() !== key || cm.git !== g) return; // 等的時候換了專案或有更新的狀態:交給那一次畫
+		const locals = all.filter((b) => !b.remote);
+		const remotes = all.filter((b) => b.remote && !b.hasLocal);
 		const subNote = !cm.gitRepo && g.prefix ? `<div class="hint git-sub" title="${esc(tr("git 是以 {repo} 整個資料夾為單位", { repo: g.repoName }))}">${tr("這個專案是 repo「{repo}」裡的 {prefix} 資料夾:下面只列 {prefix} 的變更與歷史,「全部暫存」也只加 {prefix};分支、拉取、推送是整個 repo 共用的。", { repo: esc(g.repoName), prefix: esc(g.prefix) })}${g.outsideStaged?.length ? `<br>${tr("<b>⚠ 暫存區還有 {n} 個其他資料夾的檔案</b>(提交時會問你要不要一起提交)", { n: g.outsideStaged.length })}` : ""}</div>` : "";
 		root.innerHTML = `${repoSelect}${repoNote}${wtHtml}${subNote}
-			<div class="git-branch"><select id="cvBranch" title="${esc(tr("切換分支"))}">${branches.map((b) => `<option ${b.current ? "selected" : ""}>${esc(b.name)}</option>`).join("") || `<option>${esc(g.branch)}</option>`}</select>
+			<div class="git-branch"><select id="cvBranch" title="${esc(tr("切換分支"))}">${locals.map((b) => `<option value="${esc(b.name)}" ${b.current ? "selected" : ""}>${esc(b.name)}</option>`).join("") || `<option value="${esc(g.branch)}">${esc(g.branch)}</option>`}${remotes.length ? `<optgroup label="${esc(tr("遠端分支"))}">${remotes.map((b) => `<option value="${esc(b.name)}" data-remote="1">${esc(b.localName)}</option>`).join("")}</optgroup>` : ""}</select>
 				<button class="small" data-gb="new" title="${esc(tr("建立新分支"))}">${tr("＋分支")}</button></div>
 			${fetchPrompt}${behindNote}${authNote}
 			<div class="git-branch"><span class="hint" title="${esc(syncTitle)}">${esc(sync)}</span><span style="flex:1"></span>
@@ -3253,7 +3255,11 @@
 		wireRepo();
 		$("cvMsg").addEventListener("input", (e) => (cm.msgDraft = e.target.value));
 		$("cvMsg").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) root.querySelector('[data-gb="commit"]').click(); });
-		$("cvBranch").onchange = (e) => gitDo("checkout", { branch: e.target.value }, tr("已切換到 {branch}", { branch: e.target.value }));
+		$("cvBranch").onchange = (e) => {
+			const value = e.target.value, option = e.target.selectedOptions[0];
+			if (option?.dataset.remote === "1") return gitDo("checkout", { branch: value, track: true }, tr("已從遠端建立並切換到 {branch}", { branch: option.textContent }));
+			return gitDo("checkout", { branch: value }, tr("已切換到 {branch}", { branch: value }));
+		};
 	}
 	async function gitDo(action, body, okMsg) {
 		try { await gitPost(action, body); if (okMsg) toast(okMsg); } catch (e) { fail(e); }

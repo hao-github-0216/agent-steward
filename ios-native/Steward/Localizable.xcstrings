@@ -3780,6 +3780,23 @@
       },
       "extractionState": "manual"
     },
+    "遠端分支": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote branches"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遠端分支"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "分支": {
       "localizations": {
         "en": {
@@ -5764,6 +5781,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "已建立並切換到 %@"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "已從遠端建立並切換到 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Created %@ from remote and switched to it"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已從遠端建立並切換到 %@"
           }
         }
       },

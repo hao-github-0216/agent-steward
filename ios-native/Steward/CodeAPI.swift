@@ -66,6 +66,8 @@ struct GitBranch: Decodable, Hashable, Identifiable {
     var name: String
     var upstream: String?
     var remote: Bool?
+    var localName: String?
+    var hasLocal: Bool?
     var id: String { name }
 }
 

@@ -79,6 +79,15 @@ struct GitView: View {
                         }
                         .disabled(b.current)
                     }
+                    if branches.contains(where: { $0.remote == true && $0.hasLocal != true }) {
+                        Section(String(localized: "遠端分支", bundle: AppLanguage.bundle)) {
+                            ForEach(branches.filter { $0.remote == true && $0.hasLocal != true }) { b in
+                                Button(b.localName ?? b.name) {
+                                    Task { await run("checkout", ["branch": b.name, "track": true], done: String(localized: "已從遠端建立並切換到 \(b.localName ?? b.name)", bundle: AppLanguage.bundle)) }
+                                }
+                            }
+                        }
+                    }
                     Divider()
                     Button { newBranch = "" } label: { Label("建立新分支…", systemImage: "plus") }
                 } label: {
