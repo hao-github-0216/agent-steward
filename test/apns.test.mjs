@@ -17,6 +17,32 @@ test("messageFromText:第一行當標題、去掉看板網址、帶專案連結"
 	assert.equal(messageFromText("只有一行").body, "只有一行");
 });
 
+test("messageFromText:openPane 帶工作卡終端機連結、保留專案群組", () => {
+	const m = messageFromText("✅ 工作完成(p)\nt", "pid", undefined, "cid", true);
+	assert.equal(m.link, "agentsteward://card/cid/terminal?project=pid");
+	assert.equal(m.thread, "pid");
+	assert.equal(m.card, "cid");
+	assert.equal(m.category, undefined);
+});
+
+test("messageFromText:未開啟 openPane 或沒有工作卡時保留專案連結", () => {
+	const withoutOpenPane = messageFromText("✅ 工作完成(p)\nt", "pid", undefined, "cid");
+	assert.equal(withoutOpenPane.link, "agentsteward://project/pid");
+	assert.equal(withoutOpenPane.thread, "pid");
+	const withoutCard = messageFromText("✅ 工作完成(p)\nt", "pid", undefined, undefined, true);
+	assert.equal(withoutCard.link, "agentsteward://project/pid");
+	assert.equal(withoutCard.thread, "pid");
+});
+
+test("messageFromText:工作卡終端機連結可省略專案、專案參數使用 URL 編碼", () => {
+	const withoutProject = messageFromText("✅ 工作完成(p)\nt", undefined, undefined, "cid", true);
+	assert.equal(withoutProject.link, "agentsteward://card/cid/terminal");
+	assert.equal(withoutProject.thread, undefined);
+	const encodedProject = messageFromText("✅ 工作完成(p)\nt", "專案 /?&", undefined, "cid", true);
+	assert.equal(encodedProject.link, "agentsteward://card/cid/terminal?project=%E5%B0%88%E6%A1%88%20%2F%3F%26");
+	assert.equal(encodedProject.thread, "專案 /?&");
+});
+
 test("jwt:ES256、kid/iss 正確、簽章是 64 bytes 的 r||s 而且驗得過", () => {
 	const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
 	const t = jwt({ teamId: "TEAM123456", keyId: "KEY1234567", key: privateKey });

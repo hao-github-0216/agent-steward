@@ -504,7 +504,11 @@ final class AppModel {
     /// 在終端機看這張卡的窗格
     func showInTerminal(_ card: Card) async throws {
         try await api?.focusCard(card.id)
-        if card.projectId != currentProjectId { switchProject(card.projectId) }
+        finishTerminalTransition(projectId: card.projectId)
+    }
+
+    private func finishTerminalTransition(projectId: String?) {
+        if let projectId, projectId != currentProjectId { switchProject(projectId) }
         // 從問管家裡的工作卡來的:先收工作卡,下一輪再收問管家(同時收兩層會卡住)
         chatCardId = nil
         openCardId = nil
@@ -557,6 +561,7 @@ final class AppModel {
     // MARK: 連結
 
     /// agentsteward://project/<id>[/chat|/code|/terminal]、agentsteward://card/<id>、agentsteward://cards/<欄位>
+    /// 工作卡終端機連結：agentsteward://card/<id>/terminal[?project=<id>]
     func open(_ url: URL) {
         guard url.scheme == "agentsteward" else { return }
         let parts = url.pathComponents.filter { $0 != "/" }
@@ -584,9 +589,23 @@ final class AppModel {
             scrollToColumn = parts.first
         case "card":
             guard let id = parts.first else { return }
-            if let c = card(id) { switchProject(c.projectId) }
-            mode = .board
-            present(.card(id))
+            if parts.dropFirst().first == "terminal" {
+                let projectId = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "project" }?.value
+                Task { @MainActor in
+                    do {
+                        try await api?.focusCard(id)
+                        finishTerminalTransition(projectId: projectId ?? card(id)?.projectId)
+                    } catch {
+                        if let projectId = projectId ?? card(id)?.projectId, projectId != currentProjectId { switchProject(projectId) }
+                        mode = .board
+                        present(.card(id))
+                    }
+                }
+            } else {
+                if let c = card(id) { switchProject(c.projectId) }
+                mode = .board
+                present(.card(id))
+            }
         case "project":
             guard let id = parts.first else { return }
             switchProject(id)

@@ -68,7 +68,7 @@ store.onChange((what) => {
 		const p = store.project(c.projectId);
 		// 追問有回覆:推回覆的開頭
 		const reply = justAnswered(c) ? c.thread!.at(-1)!.text : undefined;
-		void notify(reply ? pushText(p, tr("💬 追問有回覆({project})\n{title}\n{reply}", { project: p?.name ?? "?", title: c.title, reply: reply.slice(0, 300) }), tr("🔒 有一個隱私專案的追問有回覆")) : pushText(p, tr("✅ 工作完成({project})\n{title}\n{note}", { project: p?.name ?? "?", title: c.title, note: (c.note ?? "").slice(0, 300) }), tr("🔒 有一個隱私專案的工作完成了")), { projectId: c.projectId, iphoneOnly: true });
+		void notify(reply ? pushText(p, tr("💬 追問有回覆({project})\n{title}\n{reply}", { project: p?.name ?? "?", title: c.title, reply: reply.slice(0, 300) }), tr("🔒 有一個隱私專案的追問有回覆")) : pushText(p, tr("✅ 工作完成({project})\n{title}\n{note}", { project: p?.name ?? "?", title: c.title, note: (c.note ?? "").slice(0, 300) }), tr("🔒 有一個隱私專案的工作完成了")), { projectId: c.projectId, cardId: c.id, openPane: true, iphoneOnly: true });
 	}
 	lastDone = done;
 });

@@ -166,7 +166,9 @@ for (const privateProject of [false, true]) test(`main.ts 提案與卡住保留�
 				const { text, opts } = calls.at(-1);
 				for (const request of requests) {
 					const plain = decryptPush(request.body.platform === "ios" ? iosKey : androidKey, request.body.payload);
-					const actions = event === "proposal" || event === "blocked" ? { category: event, card: card.id } : {};
+					// 提案、卡住帶動作按鈕;完成、追問回覆點了直接跳到 agent 窗格
+					const actions = event === "proposal" || event === "blocked" ? { category: event, card: card.id }
+						: event === "done" || event === "reply" ? { card: card.id, link: "agentsteward://card/" + card.id + "/terminal?project=" + project.id } : {};
 					assert.deepEqual(plain, { ...messageFromText(text, opts?.projectId), ...actions });
 					if (${privateProject}) {
 						assert.match(JSON.stringify(plain), /隱私專案/);

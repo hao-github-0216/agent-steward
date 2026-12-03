@@ -227,11 +227,14 @@ export async function pushAll(msg: PushMessage, only?: string): Promise<boolean>
 }
 
 /** 管家原本的通知文字(第一行是標題)→ 推播:去掉附在最後的看板網址 */
-export function messageFromText(text: string, projectId?: string, category?: PushMessage["category"], cardId?: string): PushMessage {
+export function messageFromText(text: string, projectId?: string, category?: PushMessage["category"], cardId?: string, openPane?: boolean): PushMessage {
 	const lines = text.split("\n").filter((l) => !/^(到看板核准:|Approve on board: )?https?:\/\/\S+$/.test(l.trim()));
 	const title = (lines.shift() ?? tr("專案管家")).trim();
 	const body = lines.join("\n").replace(/\n{2,}/g, "\n").trim();
-	return validatedMessage({ title, body: body || title, ...(projectId ? { link: `agentsteward://project/${projectId}`, thread: projectId } : {}), category, card: cardId });
+	const link = openPane && cardId
+		? `agentsteward://card/${cardId}/terminal${projectId ? `?project=${encodeURIComponent(projectId)}` : ""}`
+		: projectId ? `agentsteward://project/${projectId}` : undefined;
+	return validatedMessage({ title, body: body || title, ...(link ? { link } : {}), ...(projectId ? { thread: projectId } : {}), category, card: cardId });
 }
 
 export function apnsDir(): string {

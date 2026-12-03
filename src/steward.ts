@@ -238,7 +238,7 @@ export class Steward {
 						// agent 在等使用者核准某個操作:提醒一次,繼續等
 						if (!task.state.checkpoint.askedUser) {
 							const p = store.project(card.projectId);
-							void notify(pushText(p, tr("⏸ 派出去的工作在等你回應({project})\n「{title}」\nherdr 窗格 {pane}", { project: p?.name ?? "?", title: card.title, pane: card.paneId ?? paneId }), tr("⏸ 有一個隱私專案的派工在等你回應,請到看板查看")), { projectId: card.projectId });
+							void notify(pushText(p, tr("⏸ 派出去的工作在等你回應({project})\n「{title}」\nherdr 窗格 {pane}", { project: p?.name ?? "?", title: card.title, pane: card.paneId ?? paneId }), tr("⏸ 有一個隱私專案的派工在等你回應,請到看板查看")), { projectId: card.projectId, cardId: card.id, openPane: true });
 						}
 						return sleep({ askedUser: true, idleSince: null });
 					}
