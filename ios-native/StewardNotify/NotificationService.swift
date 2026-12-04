@@ -17,6 +17,9 @@ final class NotificationService: UNNotificationServiceExtension {
             let plain = try PushCrypto.decrypt(keyData: key, payload: payload)
             content.title = plain.title
             content.body = plain.body
+            if let badge = plain.badge, badge >= 0 {
+                content.badge = NSNumber(value: badge)
+            }
             content.userInfo["link"] = plain.link
             content.categoryIdentifier = ""
             content.userInfo.removeValue(forKey: "card")

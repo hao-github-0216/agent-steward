@@ -24,6 +24,7 @@ struct PushPlain: Decodable {
     let thread: String?
     let category: String?
     let card: String?
+    let badge: Int?
 }
 
 enum PushAction: String {

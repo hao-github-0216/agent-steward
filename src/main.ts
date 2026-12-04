@@ -9,6 +9,7 @@ import { startServer } from "./server.ts";
 import { Steward } from "./steward.ts";
 import { Store } from "./store.ts";
 import { Watcher } from "./watcher.ts";
+import { setBadgeSource } from "./apns.ts";
 import { publicUrl } from "./config.ts";
 import { settings } from "./settings.ts";
 
@@ -106,6 +107,10 @@ setInterval(digest, 6 * 3_600_000);
 setTimeout(digest, 60_000);
 
 const watcher = new Watcher(store, steward);
+setBadgeSource(() => {
+	const a = watcher.attention();
+	return a.waiting + a.blocked;
+});
 watcher.start();
 const stopServer = startServer(store, steward, watcher);
 

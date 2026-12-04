@@ -121,24 +121,34 @@ export interface PushMessage {
 	category?: "proposal" | "blocked";
 	/** 通知按鈕要操作的工作卡 */
 	card?: string;
+	/** App 圖示上的數字 */
+	badge?: number;
 }
 
-/** 執行期也檢查動作欄位，避免無效類別或非字串卡片 id 進入密文。 */
+/** 執行期也檢查動作與 badge 欄位，避免無效類別、非字串卡片 id 或負數/小數 badge 進入密文。 */
 function validatedMessage(msg: PushMessage): PushMessage {
-	const { category, card, ...plain } = msg;
+	const { category, card, badge, ...plain } = msg;
 	return {
 		...plain,
 		...(category === "proposal" || category === "blocked" ? { category } : {}),
 		...(typeof card === "string" ? { card } : {}),
+		...(typeof badge === "number" && Number.isInteger(badge) && badge >= 0 ? { badge } : {}),
 	};
 }
 
-/** 送給一台裝置;回傳 APNs 的結果(gone = 這個 token 已經失效,該刪掉) */
-export function sendOne(cfg: ApnsConfig, d: PushDevice, msg: PushMessage): Promise<{ ok: boolean; status: number; reason?: string; gone: boolean }> {
-	const host = d.env === "production" ? "https://api.push.apple.com" : "https://api.sandbox.push.apple.com";
-	// 有金鑰:內容端對端加密,alert 只放解不開時的備用文字，明文 link/thread 不放根物件
-	const payload = d.key
-		? JSON.stringify({
+// App 圖示數字的來源:由啟動時設定,回傳目前待處理的件數,沒有數字時回傳 undefined
+let badgeSource: (() => number | undefined) | undefined;
+
+/** 設定推播 badge 的數字來源 */
+export function setBadgeSource(fn: typeof badgeSource): void {
+	badgeSource = fn;
+}
+
+/** 組一台裝置的 APNs payload。有加密金鑰時,通知內容(含 badge)全部放進密文,aps 只放解不開時的備用文字與密文分組 id;明文時文字與 badge 直接放 aps。 */
+export function buildPayload(d: PushDevice, msg: PushMessage): string {
+	if (d.key) {
+		// 明文 link/thread 不放根物件,避免中繼或 APNs 端看到內容
+		return JSON.stringify({
 			aps: {
 				alert: { "title-loc-key": "PUSH_FALLBACK_TITLE", "loc-key": "PUSH_FALLBACK_BODY" },
 				"mutable-content": 1,
@@ -146,11 +156,18 @@ export function sendOne(cfg: ApnsConfig, d: PushDevice, msg: PushMessage): Promi
 				...(msg.thread ? { "thread-id": collapseFor(d.key, msg.thread) } : {}),
 			},
 			e: encryptPush(d.key, validatedMessage(msg)),
-		})
-		: JSON.stringify({
-			aps: { alert: { title: msg.title, body: msg.body }, sound: "default", ...(msg.thread ? { "thread-id": msg.thread } : {}) },
-			...(msg.link ? { link: msg.link } : {}),
 		});
+	}
+	return JSON.stringify({
+		aps: { alert: { title: msg.title, body: msg.body }, sound: "default", ...(msg.thread ? { "thread-id": msg.thread } : {}), ...(typeof msg.badge === "number" ? { badge: msg.badge } : {}) },
+		...(msg.link ? { link: msg.link } : {}),
+	});
+}
+
+/** 送給一台裝置;回傳 APNs 的結果(gone = 這個 token 已經失效,該刪掉) */
+export function sendOne(cfg: ApnsConfig, d: PushDevice, msg: PushMessage): Promise<{ ok: boolean; status: number; reason?: string; gone: boolean }> {
+	const host = d.env === "production" ? "https://api.push.apple.com" : "https://api.sandbox.push.apple.com";
+	const payload = buildPayload(d, msg);
 	return new Promise((resolve) => {
 		const client = connect(host);
 		const done = (r: { ok: boolean; status: number; reason?: string; gone: boolean }) => { client.close(); resolve(r); };
@@ -215,9 +232,16 @@ export async function pushAll(msg: PushMessage, only?: string): Promise<boolean>
 		return (d.platform === "ios" && !!cfg) || (!!d.key && !!relay);
 	});
 	if (!devices.length) return false;
+	// 訊息本身沒帶 badge 時,向 badge 來源取目前件數補上;取數字出錯就用原訊息送
+	let outgoing = msg;
+	if (badgeSource && msg.badge === undefined) {
+		try {
+			outgoing = validatedMessage({ ...msg, badge: badgeSource() });
+		} catch { /* 取不到數字,照原樣送 */ }
+	}
 	const results = await Promise.all(devices.map(async (d) => {
-		if (d.platform === "ios" && cfg) return { d, r: await sendOne(cfg, d, msg), via: "apns" as const };
-		return { d, r: await sendRelay(relay, d, msg), via: "relay" as const };
+		if (d.platform === "ios" && cfg) return { d, r: await sendOne(cfg, d, outgoing), via: "apns" as const };
+		return { d, r: await sendRelay(relay, d, outgoing), via: "relay" as const };
 	}));
 	const gone = results.filter((x) => x.r.gone).map((x) => x.d.token);
 	if (gone.length) saveDevices(listDevices().filter((d) => !gone.includes(d.token)));
@@ -227,13 +251,16 @@ export async function pushAll(msg: PushMessage, only?: string): Promise<boolean>
 }
 
 /** 管家原本的通知文字(第一行是標題)→ 推播:去掉附在最後的看板網址 */
-export function messageFromText(text: string, projectId?: string, category?: PushMessage["category"], cardId?: string, openPane?: boolean): PushMessage {
+export function messageFromText(text: string, projectId?: string, category?: PushMessage["category"], cardId?: string, openPane?: boolean, openTerminal?: boolean): PushMessage {
 	const lines = text.split("\n").filter((l) => !/^(到看板核准:|Approve on board: )?https?:\/\/\S+$/.test(l.trim()));
 	const title = (lines.shift() ?? tr("專案管家")).trim();
 	const body = lines.join("\n").replace(/\n{2,}/g, "\n").trim();
+	// 連結優先序:開工作卡終端機 > 開專案終端機(要有專案 id) > 專案畫面
 	const link = openPane && cardId
 		? `agentsteward://card/${cardId}/terminal${projectId ? `?project=${encodeURIComponent(projectId)}` : ""}`
-		: projectId ? `agentsteward://project/${projectId}` : undefined;
+		: openTerminal && projectId
+			? `agentsteward://project/${projectId}/terminal`
+			: projectId ? `agentsteward://project/${projectId}` : undefined;
 	return validatedMessage({ title, body: body || title, ...(link ? { link } : {}), ...(projectId ? { thread: projectId } : {}), category, card: cardId });
 }
 

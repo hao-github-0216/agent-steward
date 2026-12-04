@@ -885,7 +885,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 					const inside = w ? panes.filter((x) => x.workspace_id === w.workspace_id) : [];
 					spaceInfo[p.id] = { label: w?.label, nameDiffers: !!w && (w.label ?? "").trim() !== p.name.trim(), strays: w ? strayPanes(store, p, panes).length : 0, panes: inside.length, working: inside.filter((x) => x.agent && (x.agent_status === "working" || x.agent_status === "blocked")).length };
 				}
-				return send(res, 200, { projects: store.projects().map(displayProject), cards: store.cards(), spaceInfo, watcher: watcher.status(), setup: { missing: missingCoreRoutes() } });
+				return send(res, 200, { projects: store.projects().map(displayProject), cards: store.cards(), spaceInfo, attention: watcher.attention(), watcher: watcher.status(), setup: { missing: missingCoreRoutes() } });
 			}
 			// ---------- 建立專案 / space ----------
 			if (req.method === "GET" && path === "/api/fs") {

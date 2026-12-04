@@ -2,8 +2,9 @@
 import "./helpers/data-dir.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, verify } from "node:crypto";
-import { jwt, messageFromText } from "../src/apns.ts";
+import { generateKeyPairSync, randomBytes, verify } from "node:crypto";
+import { buildPayload, jwt, messageFromText } from "../src/apns.ts";
+import { decryptPush } from "../src/push-crypto.ts";
 
 test("messageFromText:第一行當標題、去掉看板網址、帶專案連結", () => {
 	const m = messageFromText("⚠️ 工作卡卡住(demo-project)\n範例任務\n等使用者確認\n\nhttps://mac.ts.net:8793/", "p1");
@@ -41,6 +42,49 @@ test("messageFromText:工作卡終端機連結可省略專案、專案參數使�
 	const encodedProject = messageFromText("✅ 工作完成(p)\nt", "專案 /?&", undefined, "cid", true);
 	assert.equal(encodedProject.link, "agentsteward://card/cid/terminal?project=%E5%B0%88%E6%A1%88%20%2F%3F%26");
 	assert.equal(encodedProject.thread, "專案 /?&");
+});
+
+test("messageFromText:openTerminal 開啟專案終端機，需要專案 id", () => {
+	const m = messageFromText("⏸ agent 在等你回應(p)\nt", "pid", undefined, undefined, false, true);
+	assert.equal(m.link, "agentsteward://project/pid/terminal");
+	assert.equal(m.thread, "pid");
+	assert.equal(messageFromText("等回應", undefined, undefined, undefined, false, true).link, undefined);
+});
+
+test("messageFromText:openPane 的工作卡連結優先於 openTerminal", () => {
+	const m = messageFromText("等回應", "pid", undefined, "cid", true, true);
+	assert.equal(m.link, "agentsteward://card/cid/terminal?project=pid");
+	assert.equal(messageFromText("等回應", "pid", undefined, undefined, true, true).link, "agentsteward://project/pid/terminal");
+});
+
+const device = { token: "a".repeat(64), env: "sandbox", platform: "ios", addedAt: "2026-01-01T00:00:00.000Z" };
+
+test("buildPayload:明文 aps.badge 保留非負整數", () => {
+	for (const badge of [0, 2]) {
+		const payload = JSON.parse(buildPayload(device, { title: "標題", body: "內容", badge }));
+		assert.equal(payload.aps.badge, badge);
+		assert.equal(typeof payload.aps.badge, "number");
+		assert.equal(Object.hasOwn(payload, "badge"), false);
+	}
+});
+
+test("buildPayload:validatedMessage 丟棄無效 badge", () => {
+	const key = randomBytes(32).toString("base64");
+	for (const badge of [-1, 1.5, "3"]) {
+		const payload = JSON.parse(buildPayload({ ...device, key }, { title: "標題", body: "內容", badge }));
+		const plain = decryptPush(key, payload.e);
+		assert.equal(Object.hasOwn(plain, "badge"), false);
+	}
+});
+
+test("buildPayload:加密通知的 badge 只放在密文", () => {
+	const key = randomBytes(32).toString("base64");
+	for (const badge of [0, 2]) {
+		const payload = JSON.parse(buildPayload({ ...device, key }, { title: "標題", body: "內容", badge }));
+		assert.equal(Object.hasOwn(payload, "badge"), false);
+		assert.equal(Object.hasOwn(payload.aps, "badge"), false);
+		assert.equal(decryptPush(key, payload.e).badge, badge);
+	}
 });
 
 test("jwt:ES256、kid/iss 正確、簽章是 64 bytes 的 r||s 而且驗得過", () => {

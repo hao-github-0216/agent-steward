@@ -4,6 +4,7 @@
 import Foundation
 import Observation
 import UIKit
+import UserNotifications
 
 enum Mode: String, CaseIterable, Identifiable {
     case board, code, terminal
@@ -424,6 +425,9 @@ final class AppModel {
             spaces = b.spaceInfo ?? [:]
             missingRoutes = b.setup?.missing ?? []
             WatchBridge.shared.publish(board: b, demo: isDemo)
+            if !isDemo, let a = b.attention {
+                UNUserNotificationCenter.current().setBadgeCount((a.waiting ?? 0) + (a.blocked ?? 0)) { _ in }
+            }
             if let counts { worktreeCounts = counts }
             if lastError != DemoData.writeNotice { lastError = nil }
             // 目前專案被停止追蹤或收起來了:換到最近活動的專案

@@ -35,6 +35,8 @@ export interface NotifyOptions {
 	cardId?: string;
 	/** 點 iPhone 通知直接跳到工作卡的 agent 窗格(需要 cardId) */
 	openPane?: boolean;
+	/** 點 iPhone 通知打開專案的終端機 */
+	openTerminal?: boolean;
 	/** 不送設定頁選的管道,只通知 iPhone 和桌面 App(例如「工作完成」) */
 	iphoneOnly?: boolean;
 }
@@ -45,7 +47,7 @@ export async function notify(text: string, opts: NotifyOptions = {}): Promise<bo
 		const { title, body } = messageFromText(text, opts.projectId);
 		desktopSignal({ cmd: "notify", title, body, ...(opts.projectId ? { project: opts.projectId } : {}) });
 	}
-	const phone = pushAll(messageFromText(text, opts.projectId, opts.category, opts.cardId, opts.openPane)).catch(() => false);
+	const phone = pushAll(messageFromText(text, opts.projectId, opts.category, opts.cardId, opts.openPane, opts.openTerminal)).catch(() => false);
 	if (opts.iphoneOnly) return phone;
 	const [a, b] = await Promise.all([sendConfigured(text), phone]);
 	return a || b;

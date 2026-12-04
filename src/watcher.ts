@@ -1,6 +1,9 @@
 // 監看 herdr:每 10 秒讀一次窗格清單,agent 從「工作中」變成「閒置」且持續一段時間後,
 // 讀它的新對話內容送給管家消化。也負責把派出去的工作卡和窗格對上。
 import { tr } from "./i18n.ts";
+import { attentionCounts, WaitAlerts } from "./attention.ts";
+import { notify } from "./notify.ts";
+import { pushText } from "./privacy.ts";
 import { statSync } from "node:fs";
 import { agentIdOf, dispatchableAgents } from "./agents.ts";
 import { settings } from "./settings.ts";
@@ -36,6 +39,8 @@ function sessionRef(pane: HerdrPane): AgentSessionRef | undefined {
 
 export class Watcher {
 	private tracks = new Map<string, PaneTrack>();
+	private alerts = new WaitAlerts();
+	private lastPanes?: HerdrPane[];
 	private timer?: NodeJS.Timeout;
 	lastPollAt?: string;
 	lastError?: string;
@@ -73,6 +78,7 @@ export class Watcher {
 			return;
 		}
 		this.lastPollAt = new Date().toISOString();
+		this.lastPanes = panes;
 		this.lastError = undefined;
 		// herdr 關掉 space → 綁定的專案收起來
 		try { this.spaces = syncClosedSpaces(this.store, this.spaces, panes); } catch (e) { console.error("[spaces] 同步失敗", e); }
@@ -117,12 +123,30 @@ export class Watcher {
 			}
 			t.status = status;
 		}
+		for (const pane of this.alerts.check(panes, now)) void this.alertWaiting(pane).catch((e) => console.error("[wait-alert]", e));
 		for (const id of this.tracks.keys()) if (!seen.has(id)) this.tracks.delete(id);
 		// 支線「帶回主線」:主線閒下來就送;送出後主線會開始工作,照派工一樣算進回報
 		deliverHandoffs(this.store, panes, (paneId) => this.expectWork.add(paneId));
 		// 工作卡追問:能送的問題送出去;agent 回答完的把回覆收進卡片
 		this.sendFollowUps(panes);
 		collectReplies(this.store, panes, (id) => this.tracks.get(id));
+	}
+
+	private async alertWaiting(pane: HerdrPane): Promise<void> {
+		const card = this.store.cards().find((c) => c.paneId === pane.pane_id && (c.column === "running" || c.column === "blocked"));
+		if (card) {
+			const project = this.store.project(card.projectId);
+			const text = pushText(project, tr("⏸ 派出去的工作在等你回應({project})\n「{title}」\nherdr 窗格 {pane}", { project: project?.name ?? "?", title: card.title, pane: pane.pane_id }), tr("⏸ 有一個隱私專案的派工在等你回應,請到看板查看"));
+			await notify(text, { projectId: card.projectId, cardId: card.id, openPane: true, iphoneOnly: true });
+		} else {
+			const project = resolveProject(this.store, pane.foreground_cwd ?? pane.cwd ?? "", { remember: false });
+			const text = pushText(project, tr("⏸ agent 在等你回應({project})\n{agent} · herdr 窗格 {pane}", { project: project.name, agent: pane.agent, pane: pane.pane_id }), tr("⏸ 有一個隱私專案的 agent 在等你回應,請到終端機查看"));
+			await notify(text, { projectId: project.id, openTerminal: true, iphoneOnly: true });
+		}
+	}
+
+	attention() {
+		return attentionCounts(this.store, this.lastPanes ?? []);
 	}
 
 	/** 工作卡追問:能送的問題送出去(使用者問完也會馬上叫,不用等下一輪) */

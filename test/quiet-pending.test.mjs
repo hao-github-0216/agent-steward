@@ -227,7 +227,7 @@ test("API:brief/ask 不記候選;report 記候選;board 保留 pending 並自動
 	const { startServer } = await import(${moduleURL("server")});
 	const sent = [];
 	const steward = { send: async (p) => { sent.push(p.id); return "ok"; }, askAbout: async () => "ok" };
-	const stop = startServer(store, steward, { status: () => ({ panes: [] }) });
+	const stop = startServer(store, steward, { status: () => ({ panes: [] }), attention: () => ({ waiting: 0, blocked: 0 }) });
 	const port = await ready;
 	assert.ok(![8791, 8792, 8793, 8797, 8807].includes(port));
 	http.Server.prototype.listen = originalListen;

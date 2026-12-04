@@ -17,8 +17,7 @@ import { buildModels, hasFallback, routeFor } from "./models.ts";
 import { isCliKind, runCli } from "./agent-cli.ts";
 import { brief } from "./brief.ts";
 import { recentChat } from "./chat-log.ts";
-import { notify } from "./notify.ts";
-import { pushText, routeForProject } from "./privacy.ts";
+import { routeForProject } from "./privacy.ts";
 import { ensureSpecial, OVERVIEW_ROOT } from "./projects.ts";
 import { collectSignals, patrolDue, patrolMessage, repoGit, repoList, repoRead } from "./patrol.ts";
 import type { Card, Project, Store } from "./store.ts";
@@ -235,11 +234,6 @@ export class Steward {
 					const status = pane.agent_status ?? "unknown";
 					if (status === "working") return sleep({ idleSince: null });
 					if (status === "blocked") {
-						// agent 在等使用者核准某個操作:提醒一次,繼續等
-						if (!task.state.checkpoint.askedUser) {
-							const p = store.project(card.projectId);
-							void notify(pushText(p, tr("⏸ 派出去的工作在等你回應({project})\n「{title}」\nherdr 窗格 {pane}", { project: p?.name ?? "?", title: card.title, pane: card.paneId ?? paneId }), tr("⏸ 有一個隱私專案的派工在等你回應,請到看板查看")), { projectId: card.projectId, cardId: card.id, openPane: true });
-						}
 						return sleep({ askedUser: true, idleSince: null });
 					}
 					// 閒置 / 已結束 / 偵測不到 agent:停下夠久還沒被判定完成,就算卡住

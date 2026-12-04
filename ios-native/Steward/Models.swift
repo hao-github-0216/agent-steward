@@ -157,10 +157,16 @@ struct SpaceInfo: Codable, Hashable {
     var working: Int?
 }
 
+struct BoardAttention: Codable {
+    var waiting: Int?
+    var blocked: Int?
+}
+
 struct Board: Codable {
     var projects: [Project]
     var cards: [Card]?
     var spaceInfo: [String: SpaceInfo]?
+    var attention: BoardAttention?
     /// 還沒接上模型的核心工作(整理 agent 回報、提案檢查);只裝了 agent CLI 的人會有
     var setup: BoardSetup?
 }
