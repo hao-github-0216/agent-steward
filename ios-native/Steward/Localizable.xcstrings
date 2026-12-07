@@ -11566,6 +11566,40 @@
       },
       "extractionState": "manual"
     },
+    "等了 4 分鐘還沒收到管家的回答，請稍後打開問管家看看": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No reply from the steward after 4 minutes. Please open Ask Steward again later."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等了 4 分鐘還沒收到管家的回答，請稍後打開問管家看看"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
+    "管家還在回答，回來後會自動補上…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The steward is still answering; the reply will appear here…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管家還在回答，回來後會自動補上…"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "管家想一下…": {
       "localizations": {
         "en": {

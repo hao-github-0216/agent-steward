@@ -3,9 +3,26 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { DATA_DIR } from "./config.ts";
 
 const DIR = join(DATA_DIR, "chats");
+const listeners = new Set<(pid: string) => void>();
+
+export function onChatChange(fn: (pid: string) => void): () => void {
+	listeners.add(fn);
+	return () => listeners.delete(fn);
+}
+
+function notifyChatChange(pid: string): void {
+	for (const fn of listeners) {
+		try {
+			fn(pid);
+		} catch {
+			/* 監聽者出錯不影響存檔及其他通知 */
+		}
+	}
+}
 
 export interface ChatQuote {
 	path?: string;
@@ -42,6 +59,7 @@ export function appendChat(pid: string, e: Omit<ChatEntry, "id" | "at">): ChatEn
 	mkdirSync(DIR, { recursive: true });
 	const entry: ChatEntry = { id: `${Date.now().toString(36).padStart(9, "0")}-${randomBytes(3).toString("hex")}`, at: new Date().toISOString(), ...e };
 	appendFileSync(file(pid), `${JSON.stringify(entry)}\n`);
+	notifyChatChange(pid);
 	return entry;
 }
 
@@ -77,10 +95,13 @@ export function updateChat(pid: string, id: string, patch: Partial<ChatEntry>): 
 	const all = readAll(pid);
 	const i = all.findIndex((e) => e.id === id);
 	if (i < 0) return undefined;
-	all[i] = { ...all[i], ...patch, id: all[i].id, at: all[i].at };
+	const updated = { ...all[i], ...patch, id: all[i].id, at: all[i].at };
+	const changed = !isDeepStrictEqual(all[i], updated);
+	all[i] = updated;
 	const f = file(pid);
 	writeFileSync(`${f}.tmp`, all.map((e) => JSON.stringify(e)).join("\n") + "\n");
 	renameSync(`${f}.tmp`, f);
+	if (changed) notifyChatChange(pid);
 	return all[i];
 }
 
@@ -88,6 +109,7 @@ export function updateChat(pid: string, id: string, patch: Partial<ChatEntry>): 
 export function clearChat(pid: string): void {
 	const f = file(pid);
 	if (existsSync(f)) renameSync(f, `${f}.cleared-${Date.now()}`);
+	notifyChatChange(pid);
 }
 
 /** 最近幾則問答(產生建議問題用) */

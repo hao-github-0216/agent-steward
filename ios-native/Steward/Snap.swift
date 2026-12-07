@@ -214,11 +214,16 @@ struct SnapOverlay: View {
 struct SnapSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     let snap: SnapResult
     @State private var projectId: String
     @State private var question = ""
     @State private var turns: [(q: String, a: String, error: Bool)] = []
     @State private var busy = false
+    @State private var waiting: ReplyWait?
+    @State private var waitingQuestion = ""
+    @State private var waitingError = ""
+    @State private var roundID = UUID()
     @State private var showText = false
     /// 管家認出來圈的是哪個 agent 窗格(終端機才有)
     @State private var pane: SnapPane?
@@ -275,7 +280,7 @@ struct SnapSheet: View {
                     }
                 }
                 if busy {
-                    Section { HStack(spacing: 10) { ProgressView(); Text("管家想一下…").foregroundStyle(.secondary) } }
+                    Section { HStack(spacing: 10) { ProgressView(); (waiting != nil ? Text("管家還在回答，回來後會自動補上…") : Text("管家想一下…")).foregroundStyle(.secondary) } }
                 }
                 if !turns.isEmpty && !busy {
                     Section {
@@ -303,6 +308,19 @@ struct SnapSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("關閉") { dismiss() } }
+            }
+        }
+        .onChange(of: model.chatRevision[projectId]) { _, _ in Task { await checkWaiting() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await checkWaiting() } }
+        }
+        .task(id: waiting?.deadline) {
+            guard let deadline = waiting?.deadline else { return }
+            let round = roundID
+            while waiting != nil, roundID == round, Date.now < deadline, !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(max(0, min(20, deadline.timeIntervalSinceNow)))) } catch { return }
+                guard !Task.isCancelled, waiting != nil, roundID == round else { return }
+                if !model.live { await checkWaiting() }
             }
         }
     }
@@ -362,9 +380,16 @@ struct SnapSheet: View {
 
     /// 第一題帶圈選內容(管家記成「↪ 圈選」的引用);之後接著問就是一般提問,管家有前面的對話
     private func ask(_ message: String, shown: String) async {
-        guard let api = model.api else { return }
+        guard let api = model.api, !busy else { return }
         busy = true
-        defer { busy = false }
+        roundID = UUID()
+        let bg = BackgroundTime(name: "StewardSnapAsk")
+        defer {
+            bg.end()
+            if waiting == nil { busy = false }
+        }
+        let known = Set((try? await api.chat(project: projectId))?.items.map(\.id) ?? [])
+        let sentAt = Date.now
         do {
             let r: ChatReply
             if turns.isEmpty {
@@ -379,9 +404,38 @@ struct SnapSheet: View {
             turns.append((shown, r.answer ?? r.bot?.text ?? r.error ?? "", !ok))
             info = nil
             UINotificationFeedbackGenerator().notificationOccurred(ok ? .success : .error)
+        } catch APIError.network(let why) {
+            waitingQuestion = shown
+            waitingError = APIError.network(why).localizedDescription
+            waiting = ReplyWait(known: known, expectsQuestion: true, deadline: sentAt.addingTimeInterval(240))
+            await checkWaiting()
         } catch {
             turns.append((shown, error.localizedDescription, true))
         }
+    }
+
+    private func checkWaiting() async {
+        guard UIApplication.shared.applicationState == .active, let wait = waiting, let api = model.api else { return }
+        let round = roundID
+        let project = projectId
+        guard let page = try? await api.chat(project: project), roundID == round,
+              projectId == project, waiting != nil, UIApplication.shared.applicationState == .active else { return }
+        switch wait.check(page.items) {
+        case .answered:
+            guard let bot = wait.answer(in: page.items) else { return }
+            let ok = bot.error != true
+            turns.append((waitingQuestion, bot.text, !ok))
+            info = nil
+            UINotificationFeedbackGenerator().notificationOccurred(ok ? .success : .error)
+        case .missing:
+            turns.append((waitingQuestion, waitingError, true))
+        case .timedOut:
+            turns.append((waitingQuestion, String(localized: "等了 4 分鐘還沒收到管家的回答，請稍後打開問管家看看", bundle: AppLanguage.bundle), true))
+        case .waiting:
+            return
+        }
+        waiting = nil
+        busy = false
     }
 
     /// 交給這個 agent:herdr 切到那個窗格,把圈到的內容和管家的建議貼進它的輸入框(不按 Enter)

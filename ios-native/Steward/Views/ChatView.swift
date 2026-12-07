@@ -30,6 +30,7 @@ struct ChatPanel: View {
 
 private struct ChatContent: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     let project: Project
 
     @State private var items: [ChatEntry] = []
@@ -39,6 +40,10 @@ private struct ChatContent: View {
     @State private var suggestions: [String] = []
     @State private var draft = ""
     @State private var sending = false
+    @State private var recovering = false
+    @State private var waiting: ReplyWait?
+    @State private var waitingError = ""
+    @State private var roundID = UUID()
     @State private var quote: ChatQuote?
     @State private var attachments: [Attachment] = []
     @State private var currentFile: (path: String, unsaved: String?)?
@@ -77,7 +82,7 @@ private struct ChatContent: View {
                     if sending {
                         HStack {
                             ProgressView()
-                            Text("管家想一下…").font(.footnote).foregroundStyle(.secondary)
+                            (recovering ? Text("管家還在回答，回來後會自動補上…") : Text("管家想一下…")).font(.footnote).foregroundStyle(.secondary)
                             Spacer()
                         }
                         .padding(.horizontal)
@@ -127,6 +132,19 @@ private struct ChatContent: View {
         .task { await load() }
         .task { await consumePending() }
         .onChange(of: model.pendingChat) { _, _ in Task { await consumePending() } }
+        .onChange(of: model.chatRevision[project.id]) { _, _ in Task { await chatChanged() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await checkWaiting() } }
+        }
+        .task(id: waiting?.deadline) {
+            guard let deadline = waiting?.deadline else { return }
+            let round = roundID
+            while waiting != nil, roundID == round, Date.now < deadline, !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(max(0, min(20, deadline.timeIntervalSinceNow)))) } catch { return }
+                guard !Task.isCancelled, waiting != nil, roundID == round else { return }
+                if !model.live { await checkWaiting() }
+            }
+        }
     }
 
     // MARK: 下面:建議問題、引用、附件、輸入列(iMessage 式)
@@ -365,13 +383,21 @@ private struct ChatContent: View {
         mine.quote = q
         mine.files = atts.compactMap { switch $0.kind { case .projectFile(let r), .editorFile(let r, _): r; case .phoneFile(let n, _): "iPhone/\(n)"; case .image: nil } }
         mine.images = atts.compactMap { if case .image(_, _, let t) = $0.kind { t } else { nil } }
+        let known = Set(items.map(\.id))
+        let sentAt = Date.now
+        roundID = UUID()
         items.append(mine)
         Task {
+            let bg = BackgroundTime(name: "StewardAsk")
+            defer { bg.end() }
             do {
                 let r = try await api.ask(project: project.id, message: text, attachments: atts, quote: q)
                 if let me = r.me, let i = items.firstIndex(where: { $0.id == tempId }) { items[i] = me }
                 if let bot = r.bot { items.append(bot) } else if let answer = r.answer { items.append(ChatEntry(id: "local-\(UUID().uuidString)", role: "bot", text: answer)) }
                 UINotificationFeedbackGenerator().notificationOccurred(r.bot?.error == true ? .error : .success)
+            } catch APIError.network(let why) {
+                await beginWaiting(known: known, expectsQuestion: true, sentAt: sentAt, why: why)
+                return
             } catch {
                 items.append(ChatEntry(id: "local-\(UUID().uuidString)", role: "bot", text: error.localizedDescription, error: true))
             }
@@ -382,16 +408,69 @@ private struct ChatContent: View {
         }
     }
 
+    private func beginWaiting(known: Set<String>, expectsQuestion: Bool, sentAt: Date, why: String) async {
+        waitingError = APIError.network(why).localizedDescription
+        waiting = ReplyWait(known: known, expectsQuestion: expectsQuestion, deadline: sentAt.addingTimeInterval(240))
+        recovering = true
+        await checkWaiting()
+    }
+
+    private func checkWaiting() async {
+        guard UIApplication.shared.applicationState == .active, let wait = waiting, let api = model.api else { return }
+        let round = roundID
+        guard let page = try? await api.chat(project: project.id),
+              roundID == round, waiting != nil, UIApplication.shared.applicationState == .active else { return }
+        switch wait.check(page.items) {
+        case .answered:
+            items = page.items
+            more = page.more ?? false
+            UINotificationFeedbackGenerator().notificationOccurred(wait.answer(in: page.items)?.error == true ? .error : .success)
+        case .missing:
+            items.append(ChatEntry(id: "local-\(UUID().uuidString)", role: "bot", text: waitingError, error: true))
+        case .timedOut:
+            items.append(ChatEntry(id: "local-\(UUID().uuidString)", role: "bot", text: String(localized: "等了 4 分鐘還沒收到管家的回答，請稍後打開問管家看看", bundle: AppLanguage.bundle), error: true))
+        case .waiting:
+            return
+        }
+        waiting = nil
+        recovering = false
+        sending = false
+        model.chatBusy = false
+        if !model.showChat { model.chatUnread = true }
+    }
+
+    private func chatChanged() async {
+        if waiting != nil {
+            await checkWaiting()
+            return
+        }
+        guard !sending, let api = model.api else { return }
+        let round = roundID
+        let revision = model.chatRevision[project.id]
+        guard let page = try? await api.chat(project: project.id), !sending, waiting == nil,
+              roundID == round, model.chatRevision[project.id] == revision else { return }
+        items = page.items
+        more = page.more ?? false
+    }
+
     /// 主要模型沒回應:改用備用模型回答同一題
     private func retry(_ failed: ChatEntry) {
         guard let api = model.api, !sending, let i = items.firstIndex(where: { $0.id == failed.id }) else { return }
         let question = items[..<i].last(where: \.isMine)?.text ?? ""
+        let known = Set(items.map(\.id))
+        let sentAt = Date.now
+        roundID = UUID()
         sending = true
         model.chatBusy = true
         Task {
+            let bg = BackgroundTime(name: "StewardRetry")
+            defer { bg.end() }
             do {
                 let r = try await api.retryWithFallback(project: project.id, message: question)
                 if let bot = r.bot { items.append(bot) }
+            } catch APIError.network(let why) {
+                await beginWaiting(known: known, expectsQuestion: false, sentAt: sentAt, why: why)
+                return
             } catch {
                 items.append(ChatEntry(id: "local-\(UUID().uuidString)", role: "bot", text: error.localizedDescription, error: true))
             }
@@ -413,13 +492,21 @@ private struct ChatContent: View {
         draft = ""
         sending = true
         model.chatBusy = true
+        let known = Set(items.map(\.id))
+        let sentAt = Date.now
+        roundID = UUID()
         let tempId = "local-\(UUID().uuidString)"
         items.append(ChatEntry(id: tempId, role: "me", text: text.isEmpty ? String(localized: "開工作卡", bundle: AppLanguage.bundle) : String(localized: "開工作卡:\(text)", bundle: AppLanguage.bundle)))
         Task {
+            let bg = BackgroundTime(name: "StewardDraft")
+            defer { bg.end() }
             do {
                 let r = try await api.draftCard(project: project.id, message: text, files: files)
                 if let me = r.me, let i = items.firstIndex(where: { $0.id == tempId }) { items[i] = me }
                 if let bot = r.bot { items.append(bot) }
+            } catch APIError.network(let why) {
+                await beginWaiting(known: known, expectsQuestion: true, sentAt: sentAt, why: why)
+                return
             } catch {
                 items.append(ChatEntry(id: "local-\(UUID().uuidString)", role: "bot", text: error.localizedDescription, error: true))
             }

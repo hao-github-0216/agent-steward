@@ -169,6 +169,7 @@ final class AppModel {
     /// 問管家:等回答中(貓咪眼睛動)、有沒看過的回答(貓咪上的點)
     var chatBusy = false
     var chatUnread = false
+    var chatRevision: [String: Int] = [:]
     /// 終端機:這個專案還沒有 herdr space,問要不要建立
     var needSpace: String?
     var termState = TermState()
@@ -673,7 +674,13 @@ final class AppModel {
                     guard self.phase == .ready, !Task.isCancelled else { return }
                     self.live = true
                     for try await line in bytes.lines where line.hasPrefix("data:") {
-                        self.scheduleRefresh()
+                        if let data = String(line.dropFirst(5)).data(using: .utf8),
+                           let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                           event["what"] as? String == "chat", let project = event["project"] as? String {
+                            self.chatRevision[project, default: 0] += 1
+                        } else {
+                            self.scheduleRefresh()
+                        }
                     }
                 } catch {
                     if Task.isCancelled { break }

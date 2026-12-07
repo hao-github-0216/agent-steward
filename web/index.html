@@ -3293,7 +3293,10 @@ $("fontSize").textContent = fontSize;
 let timer;
 function connect() {
 	const es = new EventSource("/api/events");
-	es.onmessage = () => { clearTimeout(timer); timer = setTimeout(() => { if (!drag) load(); }, 300); };
+	es.onmessage = (e) => {
+		try { if (JSON.parse(e.data)?.what === "chat") return; } catch {}
+		clearTimeout(timer); timer = setTimeout(() => { if (!drag) load(); }, 300);
+	};
 	es.onerror = () => { es.close(); setTimeout(connect, 3000); };
 }
 // ---------- 捲動漸層提示 ----------

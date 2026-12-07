@@ -29,7 +29,7 @@ import { chatUsesCli, compatInfo, fillEmptyRouting, missingCoreRoutes, imageRout
 import { mentionsPrivate, publicProjectView } from "./privacy.ts";
 import { embedTexts } from "./recall.ts";
 import { BUILTINS, detectPiProviders, type ProviderConfig } from "./settings.ts";
-import { appendChat, updateChat, clearChat, getSuggestions, putSuggestions, readChat, recentChat, markShared, unseenImageTurns, type ChatQuote } from "./chat-log.ts";
+import { appendChat, updateChat, clearChat, getSuggestions, putSuggestions, readChat, recentChat, markShared, unseenImageTurns, onChatChange, type ChatQuote } from "./chat-log.ts";
 import { CodeError, diffIn, fileForChat, fileStamps, findFiles, fsOp, gitActionIn, inProject, isRepo, listDir, rawFile, readFile, statusIn, uploadFile, viewFile, writeFile, writePdf } from "./code.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
@@ -134,6 +134,9 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 	const clients = new Set<ServerResponse>();
 	store.onChange((what) => {
 		for (const c of clients) c.write(`data: ${JSON.stringify({ what })}\n\n`);
+	});
+	const offChatChange = onChatChange((pid) => {
+		for (const c of clients) c.write(`data: ${JSON.stringify({ what: "chat", project: pid })}\n\n`);
 	});
 
 	/** 用名稱找專案(不分大小寫;名稱的一部分只對到一個也算) */
@@ -1743,6 +1746,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 		}
 	});
 	return async () => {
+		offChatChange();
 		clearTimeout(integrityTimer);
 		for (const client of clients) client.end();
 		await Promise.all([...listening.values()].map((server) => new Promise<void>((done) => server.close(() => done()))));
