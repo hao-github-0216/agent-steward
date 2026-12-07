@@ -2092,6 +2092,7 @@ window.termKeys = {
 		if (softKbdOpen(ta)) { ta.blur(); return false; }
 		if (ta.ownerDocument.activeElement === ta) ta.blur(); // 已經聚焦時再點不會叫出鍵盤:先移開
 		ta.inputMode = "text";
+		ta._kbdArmedAt = performance.now(); // 接下來 15 秒內點終端機就叫出鍵盤(見 hookTouchScroll 的 touchend)
 		toast(tr("點一下終端機叫出鍵盤"));
 		return true;
 	},
@@ -3024,6 +3025,17 @@ function hookTouchScroll(win, t) {
 		// 點一下(沒有滑動):herdr 開著滑鼠模式時當成滑鼠點一下(選 Claude 的選項、點窗格),不另外跳鍵盤(要打字按下面的 ⌨︎)
 		if (vertical === null && lastY !== null && e.changedTouches.length === 1 && performance.now() - lastT < 500) {
 			lastY = null;
+			// App 剛按過 ⌨︎:這一下點擊用來叫出鍵盤,不轉成滑鼠點擊
+			const armed = t.textarea?._kbdArmedAt;
+			if (armed) {
+				t.textarea._kbdArmedAt = 0;
+				if (performance.now() - armed < 15000 && t.textarea.ownerDocument.activeElement !== t.textarea) {
+					e.preventDefault();
+					showSoftKbd();
+					return;
+				}
+				if (t.textarea.ownerDocument.activeElement !== t.textarea) t.textarea.inputMode = "none"; // 過期了:回到點終端機不跳鍵盤
+			}
 			const mode = t.modes?.mouseTrackingMode;
 			if (!mode || mode === "none") return;
 			e.preventDefault();

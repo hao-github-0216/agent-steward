@@ -175,3 +175,53 @@ test("the native flag hides only the web key bar and restores terminal and banne
 	assert.match(html, /html\.nativekeys body\.term #term \{ height: 100%; \}/);
 	assert.match(html, /html\.nativekeys body\.term #banners \{ bottom: 16px; \}/);
 });
+
+// 手指點終端機:App 按過 ⌨︎ 之後,點一下要叫出鍵盤,不能轉成 herdr 的滑鼠點擊
+function touchSetup() {
+	const tStart = html.indexOf("function hookTouchScroll(");
+	const tEnd = html.indexOf("// ttyd 斷線重連時", tStart);
+	assert.ok(tStart > 0 && tEnd > tStart, "touch handler source seam");
+	let now = 1000;
+	const listeners = new Map(), mouse = [], kbd = [];
+	const doc = { activeElement: null };
+	const textarea = { ownerDocument: doc, inputMode: "none", addEventListener() {}, blur() { doc.activeElement = null; } };
+	const screen = { dispatchEvent: (ev) => mouse.push(ev.type) };
+	const el = { querySelector: () => screen, addEventListener: (type, fn) => listeners.set(type, fn) };
+	const t = { element: el, textarea, modes: { mouseTrackingMode: "any" } };
+	class Ev { constructor(type) { this.type = type; } }
+	const context = vm.createContext({
+		touchDevice: true, performance: { now: () => now }, setTimeout: () => 1, clearTimeout() {}, cancelAnimationFrame() {},
+		showSoftKbd: () => { kbd.push(now); textarea.inputMode = "text"; doc.activeElement = textarea; },
+		termSend() {}, armTouchCopy() {}, clog() {},
+	});
+	vm.runInContext(html.slice(tStart, tEnd), context);
+	context.hookTouchScroll({ MouseEvent: Ev, WheelEvent: Ev }, t);
+	const tap = () => {
+		const p = { clientX: 50, clientY: 50 };
+		listeners.get("touchstart")({ touches: [p] });
+		listeners.get("touchend")({ changedTouches: [p], preventDefault() {} });
+	};
+	return { tap, textarea, mouse, kbd, advance: (ms) => { now += ms; } };
+}
+
+test("after the native keyboard button, tapping the terminal opens the keyboard", () => {
+	const s = touchSetup();
+	s.textarea.inputMode = "text"; s.textarea._kbdArmedAt = 1000; // termKeys.kbd() 設好的狀態
+	s.tap();
+	assert.equal(s.kbd.length, 1, "keyboard requested");
+	assert.deepEqual(s.mouse, [], "no mouse click sent to herdr");
+	s.textarea.blur();
+	s.tap();
+	assert.deepEqual(s.mouse, ["mousedown", "mouseup"], "later taps are mouse clicks again");
+	assert.equal(s.kbd.length, 1);
+});
+
+test("an expired keyboard request falls back to a mouse click without the keyboard", () => {
+	const s = touchSetup();
+	s.textarea.inputMode = "text"; s.textarea._kbdArmedAt = 1000;
+	s.advance(16000);
+	s.tap();
+	assert.equal(s.kbd.length, 0);
+	assert.equal(s.textarea.inputMode, "none");
+	assert.deepEqual(s.mouse, ["mousedown", "mouseup"]);
+});
