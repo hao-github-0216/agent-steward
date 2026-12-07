@@ -3,7 +3,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
@@ -91,6 +91,23 @@ test("verifyStats:五個非 merge commit 的證據、none 與缺漏,HEAD 可為 
 	assert.equal(stats.missing, 1);
 	assert.ok(Number.isFinite(Date.parse(stats.at)));
 	assert.equal(verifyStats(root, 3).total, 3);
+});
+
+test("verifyStats:子資料夾專案只算動到該資料夾的 commit", () => {
+	const root = repo();
+	mkdirSync(join(root, "a")); mkdirSync(join(root, "b"));
+	writeFileSync(join(root, "a", "x.txt"), "1");
+	git(root, "add", "-A"); commit(root, "a1\n\nVerified-by: e2e(a)");
+	writeFileSync(join(root, "b", "y.txt"), "1");
+	git(root, "add", "-A"); commit(root, "b1");
+	writeFileSync(join(root, "b", "y.txt"), "2");
+	git(root, "add", "-A"); commit(root, "b2\n\nVerified-by: none(b)");
+	const a = verifyStats(join(root, "a")), b = verifyStats(join(root, "b"));
+	assert.deepEqual([a.total, a.verified, a.none, a.missing], [1, 1, 0, 0]);
+	assert.deepEqual([b.total, b.verified, b.none, b.missing], [2, 0, 1, 1]);
+	assert.equal(verifyStats(root).total, 3);
+	mkdirSync(join(root, "c"));
+	assert.equal(verifyStats(join(root, "c")), undefined);
 });
 
 test("verifyStats:非 git、空 repo 與不存在的資料夾回傳 undefined", () => {

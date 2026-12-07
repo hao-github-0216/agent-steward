@@ -16,7 +16,9 @@ export function verifyStats(root: string, n = 20): VerifyStats | undefined {
 	});
 	try {
 		const head = git("rev-parse", "HEAD").trim();
-		const log = git("log", "--no-merges", "-n", String(Math.max(1, Math.min(20, Math.floor(n)))), "--format=%H%x00%(trailers:key=Verified-by,valueonly,separator=%x1f)%x1e", head);
+		// 專案是大 repo 底下的子資料夾時,只算動到這個資料夾的 commit
+		const sub = git("rev-parse", "--show-prefix").trim() ? ["--", "."] : [];
+		const log = git("log", "--no-merges", "-n", String(Math.max(1, Math.min(20, Math.floor(n)))), "--format=%H%x00%(trailers:key=Verified-by,valueonly,separator=%x1f)%x1e", head, ...sub);
 		const commits = log.split("\x1e").map((entry) => entry.trim()).filter(Boolean);
 		if (!commits.length) return undefined;
 		const stats: VerifyStats = { head, total: commits.length, verified: 0, none: 0, missing: 0, at: new Date().toISOString() };
