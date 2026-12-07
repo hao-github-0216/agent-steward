@@ -5,7 +5,7 @@ import { connect as netConnect } from "node:net";
 import type { Duplex } from "node:stream";
 import { appendFileSync, closeSync, mkdirSync, openSync, statSync as fileStat } from "node:fs";
 import { authorize, authorizeTerminal, authAllowed, currentSetupCode, hasDesktopToken, hasLocalToken, hasPassword, hasSetupCode, isPureLocal, listSessions, lock, login, logout, recordAuthFailure, revokeOthers, revokeSession, setPassword, unlock, unlockSession, issueSession } from "./terminal-auth.ts";
-import { addCredential, hasCredentialFor, hostIsIp, listCredentials, newChallenge, removeCredential, userId as webauthnUserId, verifyLogin, verifyRegistration } from "./webauthn.ts";
+import { addCredential, addDeviceKey, hasCredentialFor, hasDeviceKey, hostIsIp, listCredentials, listDeviceKeys, newChallenge, removeCredential, removeDeviceKey, userId as webauthnUserId, verifyDeviceLogin, verifyLogin, verifyRegistration } from "./webauthn.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { networkInterfaces } from "node:os";
 import { getCurrent, getSession, putCurrent, putSession } from "./code-session.ts";
@@ -595,6 +595,38 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 					const r = path === "/api/auth/unlock" ? unlock(req, String((await body(req)).password ?? "")) : lock(req);
 					return r.ok ? send(res, 200, { ok: true }) : send(res, r.status, { error: r.error, login: r.login });
 				}
+				if (req.method === "POST" && path === "/api/auth/device/register") {
+					if (!(await requireUnlocked(req, res))) return;
+					const b = await body(req);
+					const name = String(b?.name ?? "").trim().slice(0, 40) || tr("裝置");
+					const r = addDeviceKey(b?.publicKey, name);
+					return r.ok ? send(res, 200, { id: r.id }) : send(res, 400, { error: r.error });
+				}
+				if (req.method === "POST" && path === "/api/auth/device/challenge") {
+					const b = await body(req);
+					if (!hasDeviceKey(b?.id)) return send(res, 404, { error: tr("找不到這把裝置金鑰") });
+					const a = await authorize(req);
+					return send(res, 200, { challenge: newChallenge("device", a.ok ? a.session : undefined) });
+				}
+				if (req.method === "POST" && path === "/api/auth/device/login") {
+					const denied = authAllowed(req);
+					if (denied) return send(res, denied.status, { error: denied.error });
+					const b = await body(req);
+					const a = await authorize(req);
+					const currentSession = a.ok ? a.session : undefined;
+					const r = verifyDeviceLogin(b ?? {}, currentSession);
+					if (!r.ok) {
+						recordAuthFailure(req);
+						return send(res, 401, { error: r.error });
+					}
+					if (currentSession) {
+						unlockSession(req);
+						return send(res, 200, { ok: true });
+					}
+					const s = issueSession(req, "device");
+					res.writeHead(200, { "content-type": "application/json; charset=utf-8", "set-cookie": s.cookie, "cache-control": "no-store" });
+					return res.end(JSON.stringify({ ok: true }));
+				}
 				if (req.method === "POST" && path === "/api/auth/webauthn/register/options") {
 					if (!(await requireUnlocked(req, res))) return;
 					const ctx = webauthnContext(req);
@@ -654,11 +686,14 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				const credMatch = path.match(/^\/api\/auth\/credentials(?:\/([A-Za-z0-9_-]{1,255}))?$/);
 				if (credMatch && !credMatch[1] && req.method === "GET") {
 					if (!(await requireUnlocked(req, res))) return;
-					return send(res, 200, { credentials: listCredentials().map(({ id, name, rpId, alg, createdAt, lastUsedAt }) => ({ id, name, rpId, alg, createdAt, lastUsedAt })) });
+					return send(res, 200, {
+						credentials: listCredentials().map(({ id, name, rpId, alg, createdAt, lastUsedAt }) => ({ id, name, rpId, alg, createdAt, lastUsedAt })),
+						devices: listDeviceKeys().map(({ id, name, createdAt, lastUsedAt }) => ({ id, name, createdAt, lastUsedAt })),
+					});
 				}
 				if (credMatch && credMatch[1] && req.method === "DELETE") {
 					if (!(await requireUnlocked(req, res))) return;
-					return removeCredential(credMatch[1]) ? send(res, 200, { ok: true }) : send(res, 404, { error: tr("找不到這組 passkey") });
+					return removeCredential(credMatch[1]) || removeDeviceKey(credMatch[1]) ? send(res, 200, { ok: true }) : send(res, 404, { error: tr("找不到這組憑證") });
 				}
 				if (req.method === "GET" && path === "/api/auth/sessions") {
 					if (!(await requireUnlocked(req, res))) return;

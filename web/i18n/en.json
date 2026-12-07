@@ -1574,5 +1574,10 @@
 	"驗證器沒有確認你的存在": "The authenticator did not verify your presence",
 	"這組 passkey 已經存在": "This passkey already exists",
 	"passkey 驗證失敗": "Passkey verification failed",
-	"passkey 計數異常,拒絕解鎖": "Passkey counter anomaly. Unlock refused."
+	"passkey 計數異常,拒絕解鎖": "Passkey counter anomaly. Unlock refused.",
+	"裝置公鑰格式不對": "Malformed device public key",
+	"找不到這把裝置金鑰": "Device key not found",
+	"裝置驗證資料格式不對": "Malformed device authentication data",
+	"裝置金鑰驗證失敗": "Device key verification failed",
+	"找不到這組憑證": "Credential not found"
 }

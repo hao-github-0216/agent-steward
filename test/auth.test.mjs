@@ -213,6 +213,299 @@ async function passkeyLogin(f, auth, { cookie, tamper = false, counter } = {}) {
 	return waHttp(f, "/api/auth/webauthn/login", assertion, cookie ? { cookie } : {});
 }
 
+// ---------- 裝置金鑰(原生 App)測試用的假金鑰與 HTTP 包裝(直接以 IP 連線、不帶 Origin) ----------
+const B64U_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+function fakeDeviceKey() {
+	const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+	const jwk = publicKey.export({ format: "jwk" });
+	const raw = Buffer.concat([Buffer.from([0x04]), Buffer.from(jwk.x, "base64url"), Buffer.from(jwk.y, "base64url")]);
+	const spki = publicKey.export({ type: "spki", format: "pem" }).toString();
+	return {
+		publicKey: raw.toString("base64url"),
+		spki,
+		assertion(id, challenge, { tamper = false, message, dsaEncoding = "der" } = {}) {
+			const msg = Buffer.from(message ?? `steward-device-login\n${challenge}\n${id}`, "utf8");
+			const sig = cryptoSign("sha256", msg, { key: privateKey, dsaEncoding });
+			if (tamper) sig[sig.length - 1] ^= 0xff;
+			return sig.toString("base64url");
+		},
+	};
+}
+async function registerDeviceKey(f, key, name = "測試 iPhone", headers = { cookie: f.cookie }) {
+	const response = await f.post("/api/auth/device/register", { publicKey: key.publicKey, name }, headers);
+	const text = await response.text();
+	assert.equal(response.status, 200, text);
+	return JSON.parse(text).id;
+}
+async function deviceChallenge(f, id, headers = {}) {
+	const response = await f.post("/api/auth/device/challenge", { id }, headers);
+	const text = await response.text();
+	assert.equal(response.status, 200, text);
+	const challenge = JSON.parse(text).challenge;
+	assert.match(challenge, /^[A-Za-z0-9_-]{43}$/);
+	return challenge;
+}
+async function deviceLoginWith(f, key, id, challenge, headers = {}, options = {}) {
+	return f.post("/api/auth/device/login", { id, challenge, signature: key.assertion(id, challenge, options) }, headers);
+}
+async function deviceLogin(f, key, id, headers = {}, options = {}) {
+	const challenge = await deviceChallenge(f, id, headers);
+	return deviceLoginWith(f, key, id, challenge, headers, options);
+}
+
+test("原生 App 用 IP 且無 Origin:裝置金鑰註冊與解鎖", { timeout: 25000 }, async (t) => {
+	const f = await launch(t);
+	const key = fakeDeviceKey();
+	assert.equal((await f.post("/api/auth/device/register", { publicKey: key.publicKey, name: "測試 iPhone" })).status, 401, "未登入不能註冊裝置金鑰");
+	await f.login();
+	assert.deepEqual((await (await f.browser("/api/auth/credentials")).json()).devices, [], "初始沒有裝置");
+	const id = await registerDeviceKey(f, key);
+	assert.match(id, /^[A-Za-z0-9_-]{22}$/, "裝置 id 是 22 字元 base64url");
+	assert.equal(Buffer.from(id, "base64url").length, 16, "解碼後 16 bytes");
+	assert.equal(await registerDeviceKey(f, key, "換個名字"), id, "相同公鑰回原 id");
+	const list = await (await f.browser("/api/auth/credentials")).json();
+	assert.deepEqual(list.credentials, []);
+	assert.equal(list.devices.length, 1);
+	const [dev] = list.devices;
+	assert.deepEqual(Object.keys(dev).sort(), ["createdAt", "id", "lastUsedAt", "name"], "清單不公開公鑰");
+	assert.equal(dev.name, "測試 iPhone", "重複註冊不改名稱");
+	assert.ok(Number.isFinite(Date.parse(dev.createdAt)) && Number.isFinite(Date.parse(dev.lastUsedAt)), "時間欄位可解析");
+	const disk = JSON.parse(readFileSync(join(f.data, "credentials.json"), "utf8"));
+	assert.equal(disk.devices[0].publicKey, key.spki, "磁碟存的是 SPKI");
+	if (process.platform !== "win32") assert.equal(statSync(join(f.data, "credentials.json")).mode & 0o777, 0o600);
+	assert.equal((await f.browserPost("/api/auth/lock")).status, 200);
+	await locked(await f.browser("/api/board"));
+	await locked(await f.post("/api/auth/device/register", { publicKey: fakeDeviceKey().publicKey, name: "測試 iPhone" }, { cookie: f.cookie }));
+	await locked(await f.browser("/api/auth/credentials"));
+	await locked(await f.request(`/api/auth/credentials/${id}`, { method: "DELETE", headers: { origin: f.base, cookie: f.cookie } }));
+	const before = Date.now();
+	const unlock = await deviceLogin(f, key, id, { cookie: f.cookie });
+	assert.equal(unlock.status, 200);
+	assert.deepEqual(await unlock.json(), { ok: true });
+	assert.equal(unlock.headers.get("set-cookie"), null, "解鎖既有 session 不應發新 cookie");
+	const status = await (await f.browser("/api/auth/status")).json();
+	assert.equal(status.how, "password");
+	assert.equal(status.unlocked, true);
+	assert.equal((await f.browser("/api/board")).status, 200);
+	assert.equal((await f.browser(`/api/code/${f.projects.normal.id}/tree`)).status, 200);
+	const after = (await (await f.browser("/api/auth/credentials")).json()).devices[0];
+	assert.equal(after.createdAt, dev.createdAt, "createdAt 不變");
+	assert.ok(Date.parse(after.lastUsedAt) >= before, "驗證後 lastUsedAt 更新");
+	await f.restart();
+	assert.equal((await f.browser("/api/board")).status, 200, "重啟後仍登入且已解鎖");
+	assert.equal(JSON.parse(readFileSync(join(f.data, "credentials.json"), "utf8")).devices[0].publicKey, key.spki, "重啟後金鑰保留");
+	assert.equal(await registerDeviceKey(f, key), id, "重啟後同鑰再註冊仍原 id");
+});
+
+test("裝置金鑰:無 cookie 驗證成功會發新 session", { timeout: 25000 }, async (t) => {
+	const f = await launch(t);
+	const key = fakeDeviceKey();
+	await f.login();
+	const oldCookie = f.cookie;
+	const id = await registerDeviceKey(f, key);
+	assert.equal((await f.browserPost("/api/auth/logout")).status, 200);
+	const response = await deviceLogin(f, key, id);
+	assert.equal(response.status, 200);
+	const cookie = response.headers.get("set-cookie");
+	assert.match(cookie ?? "", /^steward_session=[a-f0-9]{64}; Path=\//);
+	assert.match(cookie ?? "", /HttpOnly/);
+	assert.match(cookie ?? "", /SameSite=Lax/);
+	assert.match(cookie ?? "", /Max-Age=2592000/);
+	assert.notEqual(cookie.split(";")[0], oldCookie, "應發出與舊 cookie 不同的新 session");
+	assert.equal((await f.request("/api/board", { headers: { cookie } })).status, 200);
+	const status = await (await f.request("/api/auth/status", { headers: { cookie } })).json();
+	assert.equal(status.how, "device");
+	assert.equal(status.unlocked, true);
+	assert.equal((await f.request("/api/board", { headers: { cookie: oldCookie } })).status, 401, "已登出的舊 cookie 無效");
+	const sessions = await waHttp(f, "/api/auth/sessions", undefined, { cookie });
+	assert.equal(sessions.status, 200);
+	assert.equal(sessions.json.sessions.length, 1, "舊 session 已登出,只剩裝置這一條");
+	assert.equal(sessions.json.sessions[0].how, "device");
+	await f.restart();
+	assert.equal((await f.request("/api/board", { headers: { cookie } })).status, 200, "重啟後新 cookie 仍可用");
+});
+
+test("裝置金鑰:原生 App 不帶 Origin 可用;跨站請求一律擋下,避免替別人登記金鑰", { timeout: 25000 }, async (t) => {
+	const f = await launch(t);
+	const key = fakeDeviceKey();
+	await f.login();
+	const native = { cookie: f.cookie };
+	const id = await registerDeviceKey(f, key, "測試 iPhone", native);
+	assert.equal((await deviceLogin(f, key, id, native)).status, 200, "不帶 Origin 的原生請求可以登記與登入");
+	const cross = { cookie: f.cookie, origin: "https://evil.example" };
+	assert.equal((await f.post("/api/auth/device/register", { publicKey: fakeDeviceKey().publicKey, name: "x" }, cross)).status, 403, "跨站 Origin 不能替已登入的人登記金鑰");
+	assert.equal((await f.post("/api/auth/device/register", { publicKey: fakeDeviceKey().publicKey, name: "x" }, { cookie: f.cookie, "sec-fetch-site": "cross-site" })).status, 403, "標明跨站的請求也擋");
+	assert.equal((await f.post("/api/auth/device/register", { publicKey: fakeDeviceKey().publicKey, name: "x" }, { origin: f.base })).status, 401, "沒 cookie 即使帶合法 Origin 仍要登入");
+	assert.equal(await raw(f, "/api/auth/device/challenge", { host: "evil.example" }, { id }), 421, "一般 Host 允許清單仍適用");
+});
+
+test("裝置金鑰:註冊公鑰格式錯誤一律 400 且不寫檔", { timeout: 25000 }, async (t) => {
+	const f = await launch(t);
+	await f.login();
+	const key = fakeDeviceKey();
+	const plusEquals = Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64, 0xfb)]).toString("base64");
+	assert.ok(plusEquals.includes("+") && plusEquals.includes("="), "確認樣例含 + 與 =");
+	const last = key.publicKey.at(-1);
+	const nonCanonical = key.publicKey.slice(0, -1) + B64U_ALPHABET[B64U_ALPHABET.indexOf(last) | 1];
+	assert.notEqual(nonCanonical, key.publicKey, "padding bits 樣例要真的不同");
+	const bad = [
+		undefined, null, 12345, {}, "",
+		plusEquals, // 標準 base64,含 + 與 =
+		key.spki, // 完整公鑰檔內容不是 base64url
+		key.publicKey + "=", // 有效值硬加 padding
+		Buffer.concat([Buffer.from([0x04]), Buffer.alloc(63)]).toString("base64url"), // 64 bytes
+		Buffer.concat([Buffer.from([0x04]), Buffer.alloc(65)]).toString("base64url"), // 66 bytes
+		Buffer.concat([Buffer.from([0x02]), Buffer.alloc(64)]).toString("base64url"), // 前綴不是 04
+		Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64)]).toString("base64url"), // x=y=0 不在曲線上
+		nonCanonical, // 可解碼但重編碼不符的非正規 base64url
+	];
+	for (const publicKey of bad) {
+		const response = await f.post("/api/auth/device/register", { publicKey, name: "壞格式" }, { cookie: f.cookie });
+		assert.equal(response.status, 400, `應拒絕:${String(publicKey)?.slice(0, 20)}`);
+	}
+	assert.equal(existsSync(join(f.data, "credentials.json")), false, "格式錯誤不寫入任何裝置");
+	assert.deepEqual((await (await f.browser("/api/auth/credentials")).json()).devices, []);
+	const id = await registerDeviceKey(f, key);
+	assert.deepEqual(JSON.parse(readFileSync(join(f.data, "credentials.json"), "utf8")).devices.map((d) => d.id), [id], "最後有效金鑰照常成功");
+});
+
+test("裝置金鑰:驗證失敗與密碼、passkey 共用來源失敗次數", { timeout: 25000 }, async (t) => {
+	const f = await launch(t);
+	await f.login();
+	const key = fakeDeviceKey();
+	const id = await registerDeviceKey(f, key);
+	const auth = fakeAuthenticator();
+	assert.equal((await registerPasskey(f, auth)).status, 200);
+	const usedBefore = JSON.parse(readFileSync(join(f.data, "credentials.json"), "utf8")).devices[0].lastUsedAt;
+	assert.equal((await f.browserPost("/api/auth/lock")).status, 200);
+	for (const options of [{ tamper: true }, { message: "wrong-message" }, { dsaEncoding: "ieee-p1363" }]) {
+		const challenge = await deviceChallenge(f, id);
+		const response = await f.post("/api/auth/device/login", { id, challenge, signature: key.assertion(id, challenge, options) });
+		assert.equal(response.status, 401, `應拒絕:${JSON.stringify(options)}`);
+	}
+	const lastChance = await deviceChallenge(f, id);
+	assert.equal((await f.post("/api/auth/device/login", { id, challenge: lastChance, signature: "bad!" })).status, 401);
+	assert.equal(JSON.parse(readFileSync(join(f.data, "auth-fails.json"), "utf8")).sources.local.n, 4, "四次裝置失敗都計入 local");
+	assert.equal((await f.post("/api/auth/login", { password: "wrong" }, { origin: f.base })).status, 401, "密碼錯湊滿第五次");
+	assert.equal(JSON.parse(readFileSync(join(f.data, "credentials.json"), "utf8")).devices[0].lastUsedAt, usedBefore, "失敗驗證不更新 lastUsedAt");
+	assert.equal((await deviceLogin(f, key, id)).status, 403, "限流後連正確簽章都暫停");
+	assert.equal((await f.post("/api/auth/login", { password: PASSWORD }, { origin: f.base })).status, 403, "正確密碼也暫停");
+	assert.equal((await passkeyLogin(f, auth)).status, 403, "passkey 共用同一份額度");
+	assert.equal(JSON.parse(readFileSync(join(f.data, "auth-fails.json"), "utf8")).recent.length, 5, "被限流的請求不累加失敗");
+	await locked(await f.browser("/api/board"));
+});
+
+test("裝置金鑰:challenge 一次使用,且不能借用 passkey 的 challenge", { timeout: 25000 }, async (t) => {
+	const f = await launch(t);
+	await f.login();
+	const key = fakeDeviceKey();
+	const id = await registerDeviceKey(f, key);
+	const challenge = await deviceChallenge(f, id, { cookie: f.cookie });
+	const signature = key.assertion(id, challenge);
+	assert.equal((await f.post("/api/auth/device/login", { id, challenge, signature }, { cookie: f.cookie })).status, 200);
+	assert.equal((await f.browserPost("/api/auth/lock")).status, 200);
+	assert.equal((await f.post("/api/auth/device/login", { id, challenge, signature }, { cookie: f.cookie })).status, 401, "用過的 challenge 不能重播");
+	await locked(await f.browser("/api/board"), "重播失敗不應順帶解鎖");
+	const spent = await deviceChallenge(f, id, { cookie: f.cookie });
+	assert.equal((await deviceLoginWith(f, key, id, spent, { cookie: f.cookie }, { tamper: true })).status, 401);
+	assert.equal((await deviceLoginWith(f, key, id, spent, { cookie: f.cookie })).status, 401, "challenge 被消耗後,正確簽章也拒絕");
+	const options = await waHttp(f, "/api/auth/webauthn/login/options", {}, { cookie: f.cookie });
+	assert.equal(options.status, 200);
+	assert.equal((await f.post("/api/auth/device/login", { id, challenge: options.json.challenge, signature: key.assertion(id, options.json.challenge) })).status, 401, "裝置登入不收 passkey 類型的 challenge");
+	const fresh = await deviceChallenge(f, id, { cookie: f.cookie });
+	const ok = await f.post("/api/auth/device/login", { id, challenge: fresh, signature: key.assertion(id, fresh) }, { cookie: f.cookie });
+	assert.equal(ok.status, 200, JSON.stringify(await ok.json()));
+	assert.equal((await f.browser("/api/board")).status, 200);
+});
+
+test("裝置金鑰:challenge 綁定發出時的 session", { timeout: 25000 }, async (t) => {
+	const f = await launch(t);
+	await f.login();
+	const key = fakeDeviceKey();
+	const id = await registerDeviceKey(f, key);
+	const cookieA = f.cookie;
+	const cookieB = await f.login();
+	const lockWith = async (cookie) => assert.equal((await f.request("/api/auth/lock", { method: "POST", headers: { origin: f.base, cookie } })).status, 200);
+	await lockWith(cookieA);
+	await lockWith(cookieB);
+	const anonChallenge = await deviceChallenge(f, id);
+	assert.equal((await deviceLoginWith(f, key, id, anonChallenge, { cookie: cookieA })).status, 401, "匿名發出的 challenge 不能拿 A 的 cookie 過關");
+	const challengeA = await deviceChallenge(f, id, { cookie: cookieA });
+	assert.equal((await deviceLoginWith(f, key, id, challengeA, { cookie: cookieB })).status, 401, "A 的 challenge B 不能用");
+	const challengeA2 = await deviceChallenge(f, id, { cookie: cookieA });
+	assert.equal((await deviceLoginWith(f, key, id, challengeA2)).status, 401, "A 的 challenge 不帶 cookie 不認");
+	await locked(await f.request("/api/board", { headers: { cookie: cookieA } }));
+	await locked(await f.request("/api/board", { headers: { cookie: cookieB } }));
+	assert.equal((await deviceLogin(f, key, id, { cookie: cookieA })).status, 200, "A 自己的 challenge A 能驗證");
+	await locked(await f.request("/api/board", { headers: { cookie: cookieB } }), "解鎖 A 不影響 B");
+	const fresh = await deviceChallenge(f, id);
+	const response = await deviceLoginWith(f, key, id, fresh);
+	assert.equal(response.status, 200, "匿名 challenge 不帶 cookie 驗證成功,發新 session");
+	assert.match(response.headers.get("set-cookie") ?? "", /^steward_session=[a-f0-9]{64};/);
+});
+
+test("裝置金鑰:未知 id、刪除與重啟", { timeout: 25000 }, async (t) => {
+	const f = await launch(t);
+	await f.login();
+	const key = fakeDeviceKey();
+	const id = await registerDeviceKey(f, key);
+	for (const missing of ["missing", undefined, null, 42]) {
+		assert.equal((await f.post("/api/auth/device/challenge", { id: missing })).status, 404, `id ${String(missing)} 要 404`);
+	}
+	assert.equal(existsSync(join(f.data, "auth-fails.json")), false, "不存在的 id 不記錄失敗次數");
+	const challenge = await deviceChallenge(f, id, { cookie: f.cookie });
+	assert.equal((await f.post("/api/auth/device/login", { id: "missing", challenge, signature: key.assertion("missing", challenge) }, { cookie: f.cookie })).status, 401, "簽章對象 id 不存在要拒絕");
+	assert.equal(JSON.parse(readFileSync(join(f.data, "auth-fails.json"), "utf8")).sources.local.n, 1, "這次計入失敗");
+	const pending = await deviceChallenge(f, id, { cookie: f.cookie });
+	assert.equal((await f.request(`/api/auth/credentials/${id}`, { method: "DELETE", headers: { origin: f.base } })).status, 401, "沒登入不能刪");
+	assert.equal((await f.request(`/api/auth/credentials/${id}`, { method: "DELETE", headers: { origin: f.base, cookie: f.cookie } })).status, 200);
+	assert.deepEqual((await (await f.browser("/api/auth/credentials")).json()).devices, []);
+	assert.equal((await f.post("/api/auth/device/login", { id, challenge: pending, signature: key.assertion(id, pending) }, { cookie: f.cookie })).status, 401, "刪除後待用的 challenge 也要拒絕");
+	assert.equal((await f.post("/api/auth/device/challenge", { id })).status, 404, "已刪的 id 拿不到新 challenge");
+	assert.equal((await f.request(`/api/auth/credentials/${id}`, { method: "DELETE", headers: { origin: f.base, cookie: f.cookie } })).status, 404, "第二次刪除要 404");
+	assert.deepEqual(JSON.parse(readFileSync(join(f.data, "credentials.json"), "utf8")).devices, [], "磁碟上也已移除");
+	await f.restart();
+	assert.equal((await f.post("/api/auth/device/challenge", { id })).status, 404, "重啟後刪掉的金鑰不會回來");
+	assert.equal((await f.post("/api/auth/device/login", { id, challenge: pending, signature: key.assertion(id, pending) }, { cookie: f.cookie })).status, 401);
+});
+
+test("裝置金鑰與 passkey 同檔共存,載入時略過壞紀錄", { timeout: 25000 }, async (t) => {
+	const f = await launch(t);
+	await f.login();
+	const key = fakeDeviceKey();
+	const goodId = await registerDeviceKey(f, key);
+	const auth = fakeAuthenticator();
+	assert.equal((await registerPasskey(f, auth)).status, 200);
+	const credFile = join(f.data, "credentials.json");
+	const disk1 = JSON.parse(readFileSync(credFile, "utf8"));
+	assert.deepEqual(disk1.devices.map((d) => d.id), [goodId], "註冊 passkey 不得清空裝置");
+	assert.equal(disk1.devices[0].publicKey, key.spki);
+	const goodDevice = disk1.devices[0];
+	const userId = disk1.userId;
+	assert.ok(typeof userId === "string" && userId.length > 0, "註冊 passkey 應記下 userId");
+	await f.stop();
+	const tampered = { ...disk1, devices: [...disk1.devices, null, {}, { ...goodDevice, id: "bad id" }, { ...goodDevice, publicKey: 42 }, { ...goodDevice, name: null }, { ...goodDevice, createdAt: false }, { ...goodDevice, lastUsedAt: [] }] };
+	writeFileSync(credFile, JSON.stringify(tampered));
+	await f.start();
+	const list = await waHttp(f, "/api/auth/credentials", undefined, { cookie: f.cookie });
+	assert.equal(list.status, 200);
+	assert.deepEqual(list.json.devices.map((d) => d.id), [goodId], "壞的裝置紀錄被略過");
+	assert.deepEqual(list.json.credentials.map((c) => c.id), [b64u(auth.credentialId)], "原 passkey 仍在");
+	assert.equal(await registerDeviceKey(f, key), goodId, "同鑰再註冊仍同 id");
+	const login = await passkeyLogin(f, auth, { cookie: f.cookie });
+	assert.equal(login.status, 200, JSON.stringify(login.json));
+	const disk2 = JSON.parse(readFileSync(credFile, "utf8"));
+	assert.deepEqual(disk2.devices, [goodDevice], "passkey 寫檔後裝置只剩好紀錄");
+	assert.equal(disk2.userId, userId, "passkey 寫檔不清 userId");
+	assert.equal((await waHttp(f, `/api/auth/credentials/${list.json.credentials[0].id}`, undefined, { cookie: f.cookie }, "DELETE")).status, 200);
+	assert.deepEqual(JSON.parse(readFileSync(credFile, "utf8")).devices.map((d) => d.id), [goodId], "刪 passkey 不影響裝置");
+	assert.equal((await deviceLogin(f, key, goodId, { cookie: f.cookie })).status, 200, "原 cookie 仍可裝置驗證");
+	const after = await waHttp(f, "/api/auth/credentials", undefined, { cookie: f.cookie });
+	assert.deepEqual(after.json.credentials, []);
+	assert.deepEqual(after.json.devices.map((d) => d.id), [goodId]);
+	assert.equal(JSON.parse(readFileSync(credFile, "utf8")).userId, userId, "userId 全程保留");
+});
+
 test("本機權杖採 0600、重啟不變;嚴格模式擋無權杖與錯誤權杖", { timeout: 25000 }, async (t) => {
 	const f = await launch(t);
 	assert.match(f.token, /^[a-f0-9]{64}$/);

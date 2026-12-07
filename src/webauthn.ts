@@ -147,9 +147,10 @@ export function parseAuthData(buf: Buffer): AuthData {
 }
 
 // ---------- challenge:記憶體存放,2 分鐘失效,用過即刪 ----------
-const challenges = new Map<string, { kind: "register" | "login"; sessionId?: string; until: number }>();
+type ChallengeKind = "register" | "login" | "device";
+const challenges = new Map<string, { kind: ChallengeKind; sessionId?: string; until: number }>();
 
-export function newChallenge(kind: "register" | "login", sessionId?: string): string {
+export function newChallenge(kind: ChallengeKind, sessionId?: string): string {
 	const now = Date.now();
 	for (const [value, c] of challenges) if (c.until <= now) challenges.delete(value);
 	const value = randomBytes(32).toString("base64url");
@@ -158,11 +159,11 @@ export function newChallenge(kind: "register" | "login", sessionId?: string): st
 }
 
 /** 取回並刪除 challenge;不存在、過期或類型不符都算失敗。 */
-export function takeChallenge(value: unknown, kind?: "register" | "login"): boolean {
+export function takeChallenge(value: unknown, kind?: ChallengeKind): boolean {
 	return !!consumeChallenge(value, kind);
 }
 
-function consumeChallenge(value: unknown, kind?: "register" | "login"): { sessionId?: string } | undefined {
+function consumeChallenge(value: unknown, kind?: ChallengeKind): { sessionId?: string } | undefined {
 	if (typeof value !== "string") return;
 	const record = challenges.get(value);
 	challenges.delete(value);
@@ -198,7 +199,14 @@ export type Credential = {
 	createdAt: string;
 	lastUsedAt: string;
 };
-type CredFile = { webauthn: Credential[]; userId?: string; devices: unknown[] };
+export type DeviceKey = {
+	id: string;
+	publicKey: string;
+	name: string;
+	createdAt: string;
+	lastUsedAt: string;
+};
+type CredFile = { webauthn: Credential[]; userId?: string; devices: DeviceKey[] };
 
 const CRED_FILE = join(DATA_DIR, "credentials.json");
 const validCredential = (c: unknown): c is Credential => {
@@ -207,12 +215,18 @@ const validCredential = (c: unknown): c is Credential => {
 		&& typeof x.rpId === "string" && Number.isInteger(x.signCount) && x.signCount >= 0 && typeof x.name === "string"
 		&& typeof x.createdAt === "string" && typeof x.lastUsedAt === "string";
 };
+const validDeviceKey = (c: unknown): c is DeviceKey => {
+	const x = c as DeviceKey;
+	return !!x && typeof x.id === "string" && B64U.test(x.id) && typeof x.publicKey === "string" && typeof x.name === "string"
+		&& typeof x.createdAt === "string" && typeof x.lastUsedAt === "string";
+};
 function loadCreds(): CredFile {
 	try {
 		const data = JSON.parse(readFileSync(CRED_FILE, "utf8"));
 		const webauthn = Array.isArray(data?.webauthn) ? data.webauthn.filter(validCredential) : [];
 		const userId = typeof data?.userId === "string" && B64U.test(data.userId) ? data.userId : undefined;
-		return { webauthn, userId, devices: [] };
+		const devices = Array.isArray(data?.devices) ? data.devices.filter(validDeviceKey) : [];
+		return { webauthn, userId, devices };
 	} catch {
 		return { webauthn: [], devices: [] };
 	}
@@ -249,6 +263,62 @@ export function removeCredential(id: string): boolean {
 	if (creds.webauthn.length === before) return false;
 	saveCreds();
 	return true;
+}
+
+// ---------- 裝置金鑰:未壓縮的 P-256 公鑰與 DER 簽章 ----------
+export function listDeviceKeys(): DeviceKey[] {
+	return creds.devices.map((c) => ({ ...c }));
+}
+export function hasDeviceKey(id: unknown): boolean {
+	return typeof id === "string" && creds.devices.some((c) => c.id === id);
+}
+export function addDeviceKey(publicKey: unknown, name: string): { ok: true; id: string } | { ok: false; error: string } {
+	const raw = b64uBuf(publicKey);
+	if (!raw || raw.length !== 65 || raw[0] !== 0x04 || b64u(raw) !== publicKey) return { ok: false, error: tr("裝置公鑰格式不對") };
+	let pem: string;
+	try {
+		const jwk = { kty: "EC", crv: "P-256", x: b64u(raw.subarray(1, 33)), y: b64u(raw.subarray(33, 65)) };
+		pem = createPublicKey({ key: jwk, format: "jwk" }).export({ type: "spki", format: "pem" }).toString();
+	} catch {
+		return { ok: false, error: tr("裝置公鑰格式不對") };
+	}
+	const existing = creds.devices.find((c) => c.publicKey === pem);
+	if (existing) return { ok: true, id: existing.id };
+	const id = randomBytes(16).toString("base64url");
+	const now = new Date().toISOString();
+	creds.devices.push({ id, publicKey: pem, name, createdAt: now, lastUsedAt: now });
+	saveCreds();
+	return { ok: true, id };
+}
+export function removeDeviceKey(id: string): boolean {
+	const before = creds.devices.length;
+	creds.devices = creds.devices.filter((c) => c.id !== id);
+	if (creds.devices.length === before) return false;
+	saveCreds();
+	return true;
+}
+export function verifyDeviceLogin(
+	input: { id?: unknown; challenge?: unknown; signature?: unknown },
+	sessionId?: string,
+): { ok: true } | { ok: false; error: string } {
+	const record = consumeChallenge(input.challenge, "device");
+	const device = typeof input.id === "string" ? creds.devices.find((c) => c.id === input.id) : undefined;
+	if (!device) return { ok: false, error: tr("找不到這把裝置金鑰") };
+	if (!record) return { ok: false, error: tr("解鎖憑證已過期,請重試") };
+	if (record.sessionId !== sessionId) return { ok: false, error: tr("請從解鎖畫面重新開始") };
+	const signature = b64uBuf(input.signature);
+	if (!signature) return { ok: false, error: tr("裝置驗證資料格式不對") };
+	const message = Buffer.from(`steward-device-login\n${input.challenge}\n${device.id}`, "utf8");
+	let verified = false;
+	try {
+		verified = cryptoVerify("sha256", message, { key: device.publicKey, dsaEncoding: "der" }, signature);
+	} catch {
+		verified = false;
+	}
+	if (!verified) return { ok: false, error: tr("裝置金鑰驗證失敗") };
+	device.lastUsedAt = new Date().toISOString();
+	saveCreds();
+	return { ok: true };
 }
 
 // ---------- 註冊與登入驗證 ----------
