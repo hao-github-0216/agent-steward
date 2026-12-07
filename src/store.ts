@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { IS_WIN, samePath } from "./platform.ts";
+import type { VerifyStats } from "./verify.ts";
 
 export type ProjectKind = "project" | "misc" | "overview";
 // closed = herdr 的 space 被關掉而收起來(之後在資料夾裡開 agent 或從看板點開就自動恢復);
@@ -37,6 +38,7 @@ export interface Project {
 	autoIgnoredAt?: string;
 	lastProposalCheckAt?: string;
 	lastPatrol?: { at: string; head?: string; summary: string; proposed: number };
+	verify?: VerifyStats;
 	// 一對一綁定的 herdr space(ID 可能在 herdr 重啟後改變,所以也記名稱,用來找回)
 	spaceId?: string;
 	spaceLabel?: string;

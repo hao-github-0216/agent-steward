@@ -3,6 +3,7 @@ import { tr } from "./i18n.ts";
 import { dispatchableAgents, dispatchProblem, herdrKindOf } from "./agents.ts";
 import { herdrCli, listPanes, listWorkspaces, type HerdrPane } from "./herdr.ts";
 import { ownerOf } from "./projects.ts";
+import { settings } from "./settings.ts";
 import { boundSpace, ensureSpace } from "./spaces.ts";
 import type { Card, Project, Store } from "./store.ts";
 import { brief } from "./brief.ts";
@@ -67,7 +68,7 @@ export interface PreviousAttempt {
 	paneId?: string;
 }
 
-function prompt(card: Card, project: Project, previous: PreviousAttempt | undefined, current: string): string {
+export function prompt(card: Card, project: Project, previous: PreviousAttempt | undefined, current: string): string {
 	const retry = previous
 		? [
 				"",
@@ -84,6 +85,7 @@ function prompt(card: Card, project: Project, previous: PreviousAttempt | undefi
 		card.instructions,
 		"",
 		`完成標準:${card.doneCriteria}`,
+		...(settings().verification.rules ? [tr("驗證:完成前要實際跑過一次完成標準描述的行為(端對端),在回覆裡附上指令輸出或截圖路徑;不可以修改測試或檢查來讓它通過;commit 訊息加上 `Verified-by:` 說明怎麼驗證的。")] : []),
 		"做完後簡短說明結果;做不下去就說明卡在哪裡。管家會自動讀取你的對話記錄,不需要另外回報。",
 		"",
 		"【派工當下的專案狀態】以下是管家目前記錄的最新進度。跟上面的說明有衝突時,以這裡為準,並在回覆裡指出哪裡衝突:",

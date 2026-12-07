@@ -610,7 +610,7 @@ textarea.nb-edit { flex: 1; min-width: 0; width: 100%; box-sizing: border-box; m
 .spaceline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; }
 .chip { background: var(--chip); border-radius: 99px; padding: 1px 9px; }
 .chip.dim { color: var(--muted); }
-.spaceline .warn { color: var(--warn); }
+.spaceline .warn, #brief .warn { color: var(--warn); }
 .spaceline .hint { color: var(--muted); }
 /* ---------- 對話框 ---------- */
 .modal { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.4); display: grid; place-items: center; padding: 16px; }
@@ -1283,6 +1283,7 @@ function renderBrief() {
 		${s.progress ? `<h4>${tr("目前進度")}</h4><p>${esc(s.progress)}</p>` : p.kind === "project" ? `<p class="empty">${tr("管家還沒有這個專案的紀錄。agent 收工後會自動整理,或現在就從現有記錄補建。")}</p><p><button class="small primary" id="bootstrap">${tr("從現有記錄補建")}</button></p>` : `<p class="empty">${tr("管家還沒有這個專案的紀錄。agent 收工後會自動整理。")}</p>`}
 		<div class="grid"><div>${list(tr("下一步"), s.nextSteps)}</div><div>${list(tr("卡住的地方"), s.blockers)}</div></div>
 		${s.decisions?.length ? `<details><summary><b style="font-size:12px;color:var(--muted)">${tr("重要決定({n})", { n: s.decisions.length })}</b></summary>${list("", s.decisions)}</details>` : ""}
+		${p.verify?.total > 0 && setState?.s?.verification?.track !== false ? `<h4>${tr("驗證狀況")}</h4><p${p.verify.verified < p.verify.total / 2 ? ' class="warn"' : ""}>${tr("最近 {total} 個 commit:{verified} 個有驗證證據 · {none} 個標明沒驗證 · {missing} 個沒標註。", { total: p.verify.total, verified: p.verify.verified, none: p.verify.none, missing: p.verify.missing })}</p>` : ""}
 		${s.recent?.length ? `<h4>${tr("最近的工作")}</h4><ul>${s.recent.slice(0, 6).map((r) => `<li>${ago(r.at)} · ${esc(r.agent)}:${esc(r.summary)}</li>`).join("")}</ul>` : ""}
 		${p.kind === "project" ? `<div class="toggles"><label><input type="checkbox" id="priv" ${p.private ? "checked" : ""}> ${tr("隱私專案(只用「隱私專案」指定的模型)")}</label><button class="small" id="split">${tr("拆出子資料夾")}</button><span class="hint">${tr("改名、在終端機開啟、停止追蹤:左側專案旁的「⋯」")}</span></div><div id="tool"></div>` : ""}
 		${pending.length ? `<section class="recent-folders"><h4>${tr("最近在這些資料夾工作過")}</h4>${pending.map((x) => `<div class="pending"><b>${esc(x.root)}</b><span class="hint">${esc(ago(x.seenAt || x.createdAt))}</span><div class="row"><button class="small primary" data-reg="${x.id}">${tr("登記成專案")}</button><button class="small" data-ign="${x.id}">${tr("略過")}</button></div></div>`).join("")}</section>` : ""}`;
@@ -2222,6 +2223,7 @@ function agentsPane() {
 	const saved = setState.s.cards?.defaultAgent || "";
 	const selected = agentIdOf(saved, available) || saved;
 	const patrol = setState.s.patrol;
+	const verification = setState.s.verification ?? { rules: true, track: true };
 	const patrolled = state.projects.filter((p) => p.lastPatrol).sort((a, b) => b.lastPatrol.at.localeCompare(a.lastPatrol.at));
 	return `<div class="hint">${tr("這台電腦上偵測到的 AI agent。「接上專案管家」會修改它的設定檔(先備份成 *.bak-steward-日期),之後開工就能讀到專案進度、問管家、回報;「拿掉」只移除專案管家加的部分。")}</div>
 		<div class="route"><div><b>${tr("自動提案預設交給")}</b><div class="hint">${tr("管家自動提案、開工作卡時交給誰;選『讓管家決定』時只會從這台電腦裝好的 agent 裡挑。每張卡在核准前都還能改。")}</div></div>
@@ -2234,6 +2236,10 @@ function agentsPane() {
 				<label class="field">${tr("另外注意的事")}<textarea data-k="patrol.extra" placeholder="${esc(tr("還想讓管家注意什麼?例如:新 API 要有測試"))}">${esc(patrol.extra)}</textarea></label>
 				<h4>${tr("上次巡檢")}</h4>
 				${patrolled.map((p) => `<div><b>${esc(p.name)}</b><div class="hint">${esc(new Date(p.lastPatrol.at).toLocaleString())} · ${tr("開了 {n} 張提案卡", { n: p.lastPatrol.proposed })}</div><div class="hint" style="white-space:pre-wrap">${esc(p.lastPatrol.summary)}</div></div>`).join("") || `<div class="hint">${tr("還沒有巡檢紀錄")}</div>`}
+			</div></div>
+		<div class="route"><div><b>${tr("驗證")}</b><div class="hint">${tr("管家只讀 commit 訊息,不會改你的 repo,也不會執行測試。agent 照規則在 commit 訊息最後加一行 Verified-by,寫明怎麼驗證的。")}</div></div>
+			<div style="grid-column:1/-1"><div><label><input type="checkbox" data-k="verification.rules" ${verification.rules ? "checked" : ""}> ${tr("在開場簡報與派工指示附上驗證規則")}</label></div>
+				<div><label><input type="checkbox" data-k="verification.track" ${verification.track ? "checked" : ""}> ${tr("讀 commit 的 Verified-by 標註,顯示每個專案的驗證狀況")}</label></div>
 			</div></div>
 		${inst.map(agentRow).join("") || `<div class="empty">${tr("沒有偵測到支援的 agent")}</div>`}
 		<details><summary class="hint">${tr("其他支援的 agent(這台電腦沒有裝,{n} 個)", { n: other.length })}</summary>${other.map((a) => `<div class="hint">· ${esc(a.name)}</div>`).join("")}</details>

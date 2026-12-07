@@ -4,8 +4,9 @@ import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { tr } from "./i18n.ts";
 import { pathInside } from "./platform.ts";
-import type { Settings } from "./settings.ts";
+import { settings, type Settings } from "./settings.ts";
 import type { Project } from "./store.ts";
+import type { VerifyStats } from "./verify.ts";
 
 export interface PatrolSignals {
 	isGit: boolean;
@@ -14,6 +15,7 @@ export interface PatrolSignals {
 	docs: { file: string; lastChanged: string; behind: number; subjects: string[] }[];
 	untracked: { path: string; kind: "untracked" | "modified"; days: number }[];
 	ci: { name: string; conclusion: string; branch: string; at: string; url: string }[];
+	verify?: VerifyStats;
 }
 
 const DAY_MS = 24 * 3_600_000;
@@ -87,6 +89,9 @@ export function patrolMessage(p: Project, s: PatrolSignals, cfg: Settings["patro
 	if (s.docs.length) parts.push(`文件可能落後:\n${s.docs.map((d) => `- ${d.file}:最後在 ${d.lastChanged} 修改,之後有 ${d.behind} 個改程式的 commit\n${d.subjects.map((c) => `  - ${c}`).join("\n")}`).join("\n")}`);
 	if (s.untracked.length) parts.push(`超過 3 天沒進版控或沒 commit 的檔案:\n${s.untracked.map((f) => `- ${f.path} (${f.kind === "untracked" ? "沒進版控" : "還沒 commit"},${f.days} 天)`).join("\n")}`);
 	if (s.ci.length) parts.push(`CI 失敗:\n${s.ci.map((c) => `- ${c.name} (${c.branch},${c.conclusion},${c.at}):${c.url}`).join("\n")}`);
+	if (settings().verification.track && s.verify && s.verify.total >= 5 && s.verify.missing + s.verify.none > s.verify.total / 2) {
+		parts.push(tr("驗證狀況:最近 {total} 個 commit 只有 {verified} 個附了驗證證據(Verified-by trailer)。如果這個專案有明顯缺少的測試或驗證方式(例如有網頁卻沒有端對端測試、有 API 卻沒有用真實請求測過),可以提案一張卡補上;不要為了 trailer 本身開卡。", { total: s.verify.total, verified: s.verify.verified }));
+	}
 	if (cfg.checks.state) parts.push("請對照 repo 檢查專案狀態的卡點與下一步有沒有已經過時;過時的就用 update_project_state 更新(只改卡點與下一步,其他欄位不要動)。");
 	if (cfg.extra.trim()) parts.push(`使用者另外要你注意:${cfg.extra}`);
 	if (rejectedTitles.length) parts.push(`下面這些是使用者最近拒絕過的提案,不要再提一樣或類似的:\n${rejectedTitles.map((t) => `- ${t}`).join("\n")}`);

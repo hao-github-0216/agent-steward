@@ -70,6 +70,12 @@ export interface Settings {
 		/** 使用者另外想讓管家注意的事 */
 		extra: string;
 	};
+	verification: {
+		/** 在開場簡報與派工指示附上驗證規則 */
+		rules: boolean;
+		/** 讀 commit 的 Verified-by 標註,顯示驗證狀況 */
+		track: boolean;
+	};
 	code: {
 		/** 自動抓取遠端更新:ask = 先詢問,on = 開啟,off = 關閉 */
 		autoFetch: "ask" | "on" | "off";
@@ -129,6 +135,7 @@ export const DEFAULTS: Settings = {
 	desktop: { herdrCli: true, herdrConfig: true, autostart: true, autoUpdate: true, notify: true },
 	cards: { defaultAgent: "" },
 	patrol: { enabled: true, everyHours: 24, maxCards: 2, checks: { docs: true, untracked: true, ci: true, state: true }, extra: "" },
+	verification: { rules: true, track: true },
 	code: { autoFetch: "ask", autoFetchMinutes: 3 },
 	server: { port: 8791, terminalPort: 8792, hosts: ["127.0.0.1"], tailnetBindReviewed: false, publicUrl: "" },
 	access: { passwordHash: "", requireLocalToken: false, tailscale: { enabled: false }, tailscaleUsers: [], lan: { enabled: false } },

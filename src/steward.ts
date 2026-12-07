@@ -21,6 +21,7 @@ import { routeForProject } from "./privacy.ts";
 import { ensureSpecial, OVERVIEW_ROOT } from "./projects.ts";
 import { collectSignals, patrolDue, patrolMessage, repoGit, repoList, repoRead } from "./patrol.ts";
 import type { Card, Project, Store } from "./store.ts";
+import { verifyStats } from "./verify.ts";
 
 // 派工超時提醒的節奏(可用環境變數調,測試用)
 const WATCH_EVERY_MS = Number(process.env.STEWARD_WATCH_EVERY_MS ?? 15 * 60_000); // 多久醒來檢查一次
@@ -653,12 +654,16 @@ ${brief(this.deps.store, p, { recent: 5 })}
 		const cfg = settings().patrol;
 		const now = Date.now();
 		if (p.kind !== "project") return { skipped: tr("雜務與總覽不巡檢") };
-		if (p.private) return { skipped: tr("隱私專案不巡檢") };
 		const rootExists = existsSync(p.root);
+		if (settings().verification.track && p.status === "active" && rootExists) {
+			const { head } = collectSignals(p.root, { checks: { docs: false, untracked: false, ci: false, state: false } });
+			if (p.verify?.head !== head) p.verify = this.deps.store.updateProject(p.id, { verify: verifyStats(p.root) }).verify;
+		}
+		if (p.private) return { skipped: tr("隱私專案不巡檢") };
 		if (!rootExists) return { skipped: tr("找不到專案資料夾") };
 		if (!opts.force && (!cfg.enabled || p.status !== "active")) return { skipped: patrolDue(p, undefined, cfg, now, rootExists).reason };
 		if (this.patrolBudget.has(p.id)) return { skipped: tr("這個專案正在巡檢") };
-		const signals = collectSignals(p.root, { since: p.lastPatrol?.at, checks: cfg.checks });
+		const signals = { ...collectSignals(p.root, { since: p.lastPatrol?.at, checks: cfg.checks }), verify: p.verify };
 		if (!opts.force) {
 			const due = patrolDue(p, signals.head, cfg, now, rootExists);
 			if (!due.due) return { skipped: due.reason };
@@ -703,6 +708,14 @@ ${brief(this.deps.store, p, { recent: 5 })}
 		this.patrolRunning = true;
 		try {
 			const cfg = settings().patrol;
+			const track = settings().verification.track;
+			for (const p of this.deps.store.projects()) {
+				// 關閉追蹤時清掉舊統計,專案頁才不會繼續顯示
+				if (!track) { if (p.verify) this.deps.store.updateProject(p.id, { verify: undefined }); continue; }
+				if (p.kind !== "project" || p.status !== "active" || !existsSync(p.root)) continue;
+				const { head } = collectSignals(p.root, { checks: { docs: false, untracked: false, ci: false, state: false } });
+				if (p.verify?.head !== head) this.deps.store.updateProject(p.id, { verify: verifyStats(p.root) });
+			}
 			if (!cfg.enabled) return;
 			for (const p of this.deps.store.projects()) {
 				if (p.kind !== "project" || p.status !== "active" || p.private || !existsSync(p.root)) continue;

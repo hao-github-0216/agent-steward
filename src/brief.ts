@@ -1,6 +1,7 @@
 // 開場簡報:直接從狀態檔組出來,不呼叫模型,所以 hook 裡也能瞬間回應。
 import { tr } from "./i18n.ts";
 import { displayProject } from "./projects.ts";
+import { settings } from "./settings.ts";
 import type { Project, Store } from "./store.ts";
 
 export const ago = (iso?: string) => {
@@ -28,6 +29,18 @@ export function brief(store: Store, p: Project, opts: { recent?: number } = {}):
 	list(tr("下一步"), s.nextSteps);
 	list(tr("卡住的地方"), s.blockers);
 	list(tr("重要決定"), s.decisions.slice(-8));
+	if (settings().verification.rules && p.kind === "project") {
+		lines.push([
+			`**${tr("驗證規則")}**`,
+			`- ${tr("改完程式要拿出證據再說完成:能做端對端測試(真的啟動程式,用真實請求或操作跑一次)就做,單元測試不能取代它。")}`,
+			`- ${tr("不可以為了過關而刪測試、放寬斷言或加 skip;時好時壞的測試不准用重跑或 sleep 處理。")}`,
+			`- ${tr("同一個問題修三輪沒過就停下來,回報錯誤輸出、試過的修法和需要人決定的事。")}`,
+			`- ${tr("commit 訊息最後加一行 `Verified-by:`,寫怎麼驗證的(例如 `Verified-by: e2e(實際跑過登入流程) + unit`);沒驗證就寫 `Verified-by: none(原因)`。")}`,
+		].join("\n"));
+	}
+	if (settings().verification.track && p.verify && p.verify.total > 0) {
+		lines.push(tr("最近 {total} 個 commit:{verified} 個附了驗證證據,{none} 個標明沒驗證,{missing} 個沒標註。", { total: p.verify.total, verified: p.verify.verified, none: p.verify.none, missing: p.verify.missing }));
+	}
 	if (cards.length) {
 		const col: Record<string, string> = { proposed: tr("待核准"), approved: tr("已核准"), running: tr("進行中"), blocked: tr("卡住") };
 		lines.push(tr("**工作卡**\n{cards}", { cards: cards.map((c) => `- [${c.id}] ${col[c.column]}:${c.title}(${c.agent}${c.paneId ? ` @ ${c.paneId}` : ""})${c.note ? `|${c.note}` : ""}`).join("\n") }));
