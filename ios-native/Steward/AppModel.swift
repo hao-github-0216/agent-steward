@@ -172,6 +172,15 @@ final class AppModel {
     /// 終端機:這個專案還沒有 herdr space,問要不要建立
     var needSpace: String?
     var termState = TermState()
+    var termMods = (ctrl: 0, alt: 0)
+
+    var terminalKeysFixture: Bool {
+        #if DEBUG
+        TerminalKeysFixture.enabled
+        #else
+        false
+        #endif
+    }
     /// 一次性的畫面:建立專案、整理 spaces、設定各頁是網頁;拆出子資料夾是原生(SplitProjectView)
     var webSheet: WebSheet?
 
@@ -183,15 +192,23 @@ final class AppModel {
     private var eventsTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
 
-    var api: API? { server.map { API(base: $0, worktree: codeWorktree?.id) } }
+    var api: API? { terminalKeysFixture ? nil : server.map { API(base: $0, worktree: codeWorktree?.id) } }
 
     init() {
         if UserDefaults.standard.bool(forKey: "resetChatWindow") {
             UserDefaults.standard.removeObject(forKey: "chatWindowFrame")
             UserDefaults.standard.removeObject(forKey: "chatSheetFraction")
         }
+        #if DEBUG
+        if terminalKeysFixture {
+            server = nil
+            isDemo = false
+            allProjects = [TerminalKeysFixture.project]
+            currentProjectId = TerminalKeysFixture.project.id
+        }
+        #endif
         if isDemo { server = DemoData.baseURL; currentProjectId = DemoData.projectID }
-        phase = server == nil ? .setup : .checking
+        phase = terminalKeysFixture ? .ready : (server == nil ? .setup : .checking)
         appLock.isDemo = isDemo
         APIActivity.shared.update(active: UIApplication.shared.applicationState == .active)
         web = WebStore(model: self)
@@ -382,6 +399,7 @@ final class AppModel {
         chatUnread = false
         needSpace = nil
         termState = TermState()
+        termMods = (ctrl: 0, alt: 0)
     }
 
     func setServer(_ url: URL) {
@@ -406,6 +424,7 @@ final class AppModel {
     }
 
     func connect() async {
+        if terminalKeysFixture { return }
         guard let api else { phase = .setup; return }
         connectionRevision += 1
         let revision = connectionRevision
@@ -877,6 +896,8 @@ final class AppModel {
         case "snap":
             // iPad 外接鍵盤在終端機按 Alt+S:用 app 自己的圈選
             beginSnap()
+        case "termMods":
+            termMods = (ctrl: msg["ctrl"] as? Int ?? 0, alt: msg["alt"] as? Int ?? 0)
         case "termState":
             let b = msg["branch"] as? [String: Any]
             termState = TermState(agent: msg["agent"] as? Bool ?? false, branchMain: b?["mainLabel"] as? String, mainAlive: b?["mainAlive"] as? Bool ?? false)

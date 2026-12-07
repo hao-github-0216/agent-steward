@@ -37,6 +37,7 @@ final class WebStore {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.userContentController.add(bridge, name: "steward")
+        config.userContentController.addUserScript(WKUserScript(source: "window.stewardNativeKeys = true", injectionTime: .atDocumentStart, forMainFrameOnly: true)) // i18n-ok: 網頁橋接旗標
         let v = WKWebView(frame: .zero, configuration: config)
         v.isInspectable = true
         v.scrollView.contentInsetAdjustmentBehavior = .never
@@ -56,6 +57,13 @@ final class WebStore {
 
     func load() {
         loadTask?.cancel()
+        #if DEBUG
+        if model?.terminalKeysFixture == true {
+            ready = false
+            main?.loadHTMLString(TerminalKeysFixture.html, baseURL: nil)
+            return
+        }
+        #endif
         guard let main, let u = url, let base = model?.server, model?.phase == .ready else { return }
         ready = false
         loadTask = Task { [weak self, weak main] in
@@ -104,6 +112,17 @@ final class WebStore {
     /// 把文字貼進終端機目前的輸入框(不按 Enter,讓使用者看過再送)
     func pasteToTerminal(_ text: String) {
         js("(() => { const t = window.xterm && xterm(); if (!t) return false; t.paste(\(Self.jsString(text))); window.focusTerm && focusTerm(); return true })()")
+    }
+
+    func termKey(_ key: String) { js("window.termKeys?.send(\(Self.jsString(key)))") } // i18n-ok: 終端機按鍵代號
+    func termMod(_ key: String) { js("window.termKeys?.mod(\(Self.jsString(key)))") } // i18n-ok: 終端機修飾鍵代號
+    func termHerdr(_ key: String) { js("window.termKeys?.herdr(\(Self.jsString(key)))") } // i18n-ok: herdr 按鍵代號
+    func termCloseTab() { js("window.termKeys?.closeTab()") } // i18n-ok: 網頁橋接函式
+    func termFont(_ delta: Int) { js("window.termKeys?.font(\(delta))") } // i18n-ok: 網頁橋接函式
+    func termKeyboard() { js("window.termKeys?.kbd()") } // i18n-ok: 網頁橋接函式
+    func termPaste(text: String) { js("window.termKeys?.paste(\(Self.jsString(text)))") } // i18n-ok: 貼上的原文不翻譯
+    func termPasteImage(data: Data, type: String) {
+        js("window.termKeys?.pasteImage(\(Self.jsString(data.base64EncodedString())), \(Self.jsString(type)))") // i18n-ok: 圖片資料與 MIME 類型
     }
 
     func createSpace() { js("window.enterTerminal && enterTerminal({ create: true })") }

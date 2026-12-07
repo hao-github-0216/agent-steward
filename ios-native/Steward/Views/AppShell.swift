@@ -269,6 +269,11 @@ struct WebModeTab: View {
                     ContentUnavailableView("還沒有專案", systemImage: "tray")
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if mode == .terminal, !model.isDemo, model.current != nil, model.phase == .ready {
+                    TerminalKeyBar()
+                }
+            }
             .modifier(DrawerPanel(mode: mode))
             .modifier(ProjectChrome())
             .toolbar {

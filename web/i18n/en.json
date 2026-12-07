@@ -136,6 +136,7 @@
 	"貼上": "Paste",
 	"讀不到剪貼簿:長按終端機,用系統選單的「貼上」": "Can't read the clipboard. Long-press the terminal and use the system Paste menu.",
 	"剪貼簿是空的": "Clipboard is empty",
+	"點一下終端機叫出鍵盤": "Tap the terminal to show the keyboard",
 	"上": "Up",
 	"下": "Down",
 	"左": "Left",

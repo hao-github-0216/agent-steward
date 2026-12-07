@@ -290,6 +290,9 @@ body.term nav.open, body.code nav.open { transform: none; }
 	body.term #term { height: calc(100% - 48px); }
 	body.term #banners { bottom: 60px; } /* 左下角的提示不要蓋住按鍵列 */
 }
+html.nativekeys .tkeys { display: none !important; }
+html.nativekeys body.term #term { height: 100%; }
+html.nativekeys body.term #banners { bottom: 16px; }
 .tkeys button { flex: 0 0 auto; min-width: 42px; height: 34px; padding: 0 11px; border: 0; border-radius: 8px; background: #504945; color: #fbf1c7; font: 500 15px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; box-shadow: 0 1px 0 rgba(0,0,0,.45); touch-action: pan-x; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 .tkeys button.down { background: #7c6f64; }
 .tkeys .tsep { flex: 0 0 1px; height: 22px; background: rgba(255,255,255,.14); }
@@ -859,6 +862,7 @@ html.inapp #termView, html.inapp #codeView { height: var(--appH, 100dvh); }
 </style>
 <script>
 // app 模式要在畫面出現前決定;記在這個分頁裡,網址被改掉(切模式、重新整理)也維持
+if (window.stewardNativeKeys) document.documentElement.classList.add("nativekeys");
 try {
 	if (new URLSearchParams(location.search).has("app")) sessionStorage.setItem("steward.inapp", "1");
 	if (sessionStorage.getItem("steward.inapp") === "1") document.documentElement.classList.add("inapp");
@@ -1907,6 +1911,15 @@ function renderMods() {
 		b?.classList.toggle("on", tmods[m] === 1);
 		b?.classList.toggle("lock", tmods[m] === 2);
 	}
+	if (window.stewardNativeKeys && inApp()) toApp({ type: "termMods", ctrl: tmods.ctrl, alt: tmods.alt });
+}
+const lastModTap = { ctrl: 0, alt: 0 };
+function toggleTermMod(k) {
+	if (k !== "ctrl" && k !== "alt") return;
+	const now = performance.now();
+	tmods[k] = tmods[k] === 1 && now - lastModTap[k] < 400 ? 2 : tmods[k] ? 0 : 1;
+	lastModTap[k] = now;
+	renderMods();
 }
 /** 用掉修飾鍵(只用一次的關掉,鎖住的留著) */
 function useMods() {
@@ -1957,23 +1970,21 @@ function hookTermMods(t) {
 		return orig(data, wasUserInput);
 	};
 }
-/** 按鍵的觸感回饋:Android 用 vibrate;iPhone(iOS 18 起)沒有 vibrate,改點一下隱藏的系統開關,系統會震一下 */
-const haptic = (() => {
-	let label;
-	return () => {
-		if (navigator.vibrate) { navigator.vibrate(8); return; }
-		if (!touchDevice) return;
-		if (!label) {
-			label = document.createElement("label");
-			label.setAttribute("aria-hidden", "true");
-			label.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none";
-			const input = document.createElement("input");
-			input.type = "checkbox"; input.setAttribute("switch", ""); input.tabIndex = -1;
-			label.append(input); document.body.append(label);
-		}
-		label.click();
-	};
-})();
+/** 按鍵的觸感回饋(瀏覽器用;iPhone app 用原生快捷列):Android 用 vibrate;
+ * iPhone 網頁(iOS 18 起)點一下隱藏的系統開關,系統會震一下(要在 click 裡呼叫才算使用者操作) */
+function haptic() {
+	if (navigator.vibrate) { navigator.vibrate(8); return; }
+	if (!touchDevice) return;
+	const label = document.createElement("label");
+	label.ariaHidden = "true";
+	label.style.display = "none";
+	const input = document.createElement("input");
+	input.type = "checkbox"; input.setAttribute("switch", "");
+	label.append(input);
+	document.head.append(label);
+	label.click();
+	label.remove();
+}
 /** 快捷列的「貼上」:讀剪貼簿,文字照貼;只有圖片時跟 Cmd+V 一樣上傳後貼路徑 */
 async function pasteFromClipboard() {
 	const t = xterm(), clip = navigator.clipboard;
@@ -2007,7 +2018,6 @@ async function pasteFromClipboard() {
 	if (!bar) return;
 	const typingNow = () => softKbdOpen(xterm()?.textarea);
 	let cur = null, kbdTyping = false;
-	const lastModTap = { ctrl: 0, alt: 0 };
 	const clear = () => { if (!cur) return; clearTimeout(cur.timer); clearInterval(cur.timer); cur.b.classList.remove("down"); cur = null; };
 	bar.addEventListener("pointerdown", (e) => {
 		const b = e.target.closest("button[data-k]");
@@ -2034,20 +2044,15 @@ async function pasteFromClipboard() {
 		const c = cur;
 		if (!c) return;
 		clear();
-		if (!c.repeating) haptic();
 		if (c.k === "kbd") return; // ⌨︎ 在 click 處理(要「點一下」才叫得出鍵盤)
 		if (c.k === "paste") return; // 貼上在 click 處理(讀剪貼簿要在 click 裡才算使用者操作)
 		if (c.k === "herdr") { panel.hidden = !panel.hidden; return; }
-		if (c.k === "ctrl" || c.k === "alt") {
-			const now = performance.now();
-			tmods[c.k] = tmods[c.k] === 1 && now - lastModTap[c.k] < 400 ? 2 : tmods[c.k] ? 0 : 1;
-			lastModTap[c.k] = now;
-			renderMods();
-		} else if (!c.repeating) sendTermKey(c.k);
+		if (c.k === "ctrl" || c.k === "alt") toggleTermMod(c.k);
+		else if (!c.repeating) sendTermKey(c.k);
 		if (c.typing && !typingNow()) showSoftKbd(); // 按鍵前在打字:鍵盤保持開著
 	});
 	bar.addEventListener("click", (e) => {
-		if (e.target.closest("#tpanel button")) haptic();
+		if (e.target.closest("button")) haptic();
 		const hk = e.target.closest("button[data-hk]")?.dataset.hk;
 		if (hk) { panel.hidden = true; termSend(`\x02${hk}`); return; } // herdr 快捷鍵:Ctrl+B 再一個鍵(只動這個畫面)
 		// 關閉分頁:herdr 不會先問,分頁裡的 agent 會直接被關掉,所以這裡先確認(Ctrl+B 再 Shift+X)
@@ -2071,6 +2076,34 @@ async function pasteFromClipboard() {
 	bar.addEventListener("mousedown", (e) => e.preventDefault());
 	document.addEventListener("pointerdown", (e) => { if (!panel.hidden && !bar.contains(e.target)) panel.hidden = true; });
 })();
+window.termKeys = {
+	send: sendTermKey,
+	mod: toggleTermMod,
+	herdr: (hk) => termSend(`\x02${hk}`),
+	closeTab: () => termSend("\x02X"),
+	font(d) {
+		$(d > 0 ? "fontUp" : "fontDown").click();
+		toast(tr("字體 {n}", { n: fontSize }));
+	},
+	// App 的原生按鈕不算網頁裡的點擊,iOS 不會因此跳出鍵盤:先把輸入框設成可打字,使用者點一下終端機時鍵盤就會出來
+	kbd() {
+		const ta = xterm()?.textarea;
+		if (!ta) return false;
+		if (softKbdOpen(ta)) { ta.blur(); return false; }
+		if (ta.ownerDocument.activeElement === ta) ta.blur(); // 已經聚焦時再點不會叫出鍵盤:先移開
+		ta.inputMode = "text";
+		toast(tr("點一下終端機叫出鍵盤"));
+		return true;
+	},
+	paste: (text) => xterm()?.paste(text),
+	pasteImage(base64, type) {
+		const t = xterm();
+		if (!t) return;
+		const data = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+		const file = new File([data], `paste.${type.split("/")[1] || "png"}`, { type });
+		return pasteImages(t, [file]);
+	},
+};
 /** 終端機載入時會自己聚焦:手機上先移開(不要一進頁面就跳鍵盤) */
 function blurTermOnTouch() {
 	const ta = xterm()?.textarea;
