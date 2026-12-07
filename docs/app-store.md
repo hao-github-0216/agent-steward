@@ -125,9 +125,11 @@ Apple Watch: the watch app needs the paired iPhone and has no connection of its 
 
 Push notifications: the user's own computer encrypts each notification with a key generated on the device, then sends it through our push relay (a Cloudflare Worker, source in relay/ of the repository) to APNs. The notification service extension decrypts it on the device. The relay cannot read notification content.
 
-Encryption: the app uses AES-GCM only to protect the user's own notification content (exempt under category 5D992 / mass-market; ITSAppUsesNonExemptEncryption = NO).
+Encryption: the app uses AES-GCM only to protect the user's own notification content, and ECDSA signatures only to authenticate the device to the user's own steward (exempt under category 5D992 / mass-market; ITSAppUsesNonExemptEncryption = NO).
 
-No sign-in is required in demo mode. A real connection requires the user's own steward address.
+No sign-in is required in demo mode, and demo mode never asks for Face ID. A real connection requires the user's own steward address and the admin password the user set on their own computer.
+
+Face ID: when connected to a real steward, the app asks for Face ID (or the device passcode) when it starts or after the user has been away for more than a minute. Face ID is checked by the system on the device. After it succeeds, the app signs a one-time challenge from the user's own steward with a key kept in the Secure Enclave, so the steward knows the device owner unlocked it. No biometric data or private key ever leaves the device. Users can turn this off in Settings → Access.
 
 ## App 隱私問卷（App Store Connect → App Privacy）
 

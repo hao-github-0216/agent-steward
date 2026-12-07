@@ -142,9 +142,12 @@ Config files are backed up as `*.bak-steward-YYYYMMDD` before any change.
 
 ## Remote access and security
 
-- Listens on `127.0.0.1` only by default; until you set an admin password, only this computer can use it.
-- **Tailscale**: sets up `tailscale serve` for HTTPS; your own personal devices on your tailnet skip the password.
-- **LAN**: requires the admin password; devices on the same network log in with it.
+- Listens on `127.0.0.1` only by default. To set the admin password the first time, open the steward on this computer, or enter the setup code from `~/.agent-steward/setup-code`.
+- **Every device signs in**: after you sign in with the admin password, the device is remembered for 30 days (or until it goes unused for 14 days). Settings → Access lists signed-in devices and lets you sign each one out.
+- **Unlock every time you open it**: the web page asks you to unlock with Touch ID / Face ID / Windows Hello or the password whenever you open it (new tab, restarted browser) or after 15 minutes without activity. Add Touch ID in Settings → Access first; it works only on `localhost` or the Tailscale HTTPS address. The iPhone / iPad app asks for Face ID when it starts or after you have been away for more than a minute.
+- **Tailscale**: sets up `tailscale serve` for HTTPS; you still sign in.
+- **LAN**: requires the admin password; devices on the same network sign in with it (plain http, so Touch ID is not available).
+- **Local agent integrations** (the `steward` command, MCP, pi) prove they run on this computer with `~/.agent-steward/local-token`; web pages in a browser cannot read that file.
 - The web terminal and code view can read and write your files. Only expose them to your own devices.
 
 ## Development

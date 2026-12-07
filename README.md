@@ -143,9 +143,12 @@ Cursor、GitHub Copilot CLI、Amp 自動接 MCP;其他 herdr 認得的 agent(共
 
 ## 遠端存取與安全
 
-- 預設只聽本機(`127.0.0.1`),還沒設管理密碼時只有這台電腦能用。
-- **Tailscale**:開啟後自動設定 `tailscale serve`,經 HTTPS 連進來;你自己帳號的個人裝置免密碼。
-- **區網**:要先設管理密碼,同一個 Wi-Fi 的裝置用密碼登入。
+- 預設只聽本機(`127.0.0.1`)。第一次設定管理密碼時要用這台電腦本身打開,或輸入設定碼(在 `~/.agent-steward/setup-code`)。
+- **每台裝置都要登入**:用管理密碼登入後,這台裝置會被記住 30 天(14 天沒用就失效)。設定 → 存取 可以看已登入的裝置、逐一登出。
+- **每次打開都要解鎖**:網頁每次打開(新分頁、重開瀏覽器),或 15 分鐘沒有操作,要用 Touch ID / Face ID / Windows Hello 或密碼解鎖。Touch ID 要先在 設定 → 存取 新增,只能在 `localhost` 或 Tailscale 的 HTTPS 網址使用。iPhone / iPad App 從頭打開或離開超過 1 分鐘,要用 Face ID 解鎖。
+- **Tailscale**:開啟後自動設定 `tailscale serve`,經 HTTPS 連進來;一樣要登入。
+- **區網**:要先設管理密碼,同一個 Wi-Fi 的裝置用密碼登入(http,不能用 Touch ID)。
+- **本機的 agent 整合**(`steward` 指令、MCP、pi)用 `~/.agent-steward/local-token` 證明自己是這台電腦上的程式;瀏覽器網頁拿不到這個檔案。
 - 網頁終端機和程式碼頁能讀寫你的檔案,請只開放給自己的裝置。
 
 ## 開發
