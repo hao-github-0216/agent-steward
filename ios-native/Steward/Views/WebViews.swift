@@ -114,6 +114,7 @@ final class WebStore {
         js("(() => { const t = window.xterm && xterm(); if (!t) return false; t.paste(\(Self.jsString(text))); window.focusTerm && focusTerm(); return true })()")
     }
 
+    func termType(_ text: String) { js("window.termKeys?.type(\(Self.jsString(text)))") } // i18n-ok: 終端機輸入原文
     func termKey(_ key: String) { js("window.termKeys?.send(\(Self.jsString(key)))") } // i18n-ok: 終端機按鍵代號
     func termMod(_ key: String) { js("window.termKeys?.mod(\(Self.jsString(key)))") } // i18n-ok: 終端機修飾鍵代號
     func termHerdr(_ key: String) { js("window.termKeys?.herdr(\(Self.jsString(key)))") } // i18n-ok: herdr 按鍵代號

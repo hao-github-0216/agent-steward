@@ -106,17 +106,59 @@ final class TerminalKeyBarTests: XCTestCase {
         XCTAssertEqual(calls(app), "calls:6")
         shot(app, "term-keybar")
 
-        // iOS 不讓原生按鈕直接叫出網頁的鍵盤:按 ⌨︎ 之後再點一下終端機
         app.buttons["termkey-kbd"].tap()
         let keyboard = app.keyboards.firstMatch
-        if !keyboard.waitForExistence(timeout: 2) {
-            app.webViews.textViews["terminal-input"].firstMatch.tap()
-        }
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "After the keyboard button, tapping the terminal must open the software keyboard")
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3), "One keyboard-button tap must open the software keyboard")
+        XCTAssertEqual(app.buttons["termkey-kbd"].value as? String, "輸入中")
+        app.typeText("ls")
+        let typed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let log = app.webViews.staticTexts
+            return log["type:\"ls\""].exists || (log["type:\"l\""].exists && log["type:\"s\""].exists)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [typed], timeout: 3), .completed)
+
+        keyboard.keys["delete"].tap()
+        let deleted = app.webViews.staticTexts.matching(NSPredicate(format: "label IN %@", ["type:\"\u{7f}\"", "type:\"\\u007f\"", "type:\"\\u007F\""])).firstMatch
+        XCTAssertTrue(deleted.waitForExistence(timeout: 3), "The keyboard delete key must send DEL even when the input buffer is empty")
+        let entersBeforeReturn = app.webViews.staticTexts.matching(identifier: "send:enter").count
+        keyboard.buttons["Return"].tap()
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.webViews.staticTexts.matching(identifier: "send:enter").count == entersBeforeReturn + 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 3), .completed)
+
+        let arrowsBeforeTap = app.webViews.staticTexts.matching(identifier: "send:up").count
+        app.buttons["termkey-up"].tap()
+        let arrowSent = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.webViews.staticTexts.matching(identifier: "send:up").count == arrowsBeforeTap + 1
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [arrowSent], timeout: 3), .completed)
+        XCTAssertTrue(keyboard.exists, "The keyboard must stay open when a shortcut key is tapped")
+        XCTAssertEqual(app.buttons["termkey-kbd"].value as? String, "輸入中")
         let bar = app.otherElements["term-keybar"]
         let web = app.webViews.firstMatch
         XCTAssertLessThanOrEqual(bar.frame.maxY, keyboard.frame.minY + 2, "The key bar must be above the keyboard")
         XCTAssertLessThanOrEqual(web.frame.maxY, bar.frame.minY + 2, "The terminal must not extend behind the key bar")
         shot(app, "term-keybar-keyboard")
+
+        app.buttons["termkey-kbd"].tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3), "The second keyboard-button tap must dismiss the keyboard")
+        XCTAssertEqual(app.buttons["termkey-kbd"].value as? String, "")
+    }
+
+    func testTappingTerminalWhileTyping() {
+        let app = launch()
+        defer { app.terminate() }
+        app.buttons["termkey-kbd"].tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
+        app.webViews.textViews["terminal-input"].firstMatch.tap()
+        let staysOpen = !keyboard.waitForNonExistence(timeout: 3)
+        let observation = XCTAttachment(string: "Tapping the fixture terminal while typing: keyboard stays open = \(staysOpen)")
+        observation.name = "terminal-tap-keyboard-state"
+        observation.lifetime = .keepAlways
+        add(observation)
+        XCTAssertEqual(app.buttons["termkey-kbd"].value as? String, staysOpen ? "輸入中" : "", "The keyboard button must reflect the actual responder state")
+        shot(app, "term-keyboard-after-terminal-tap")
     }
 }

@@ -126,6 +126,30 @@ test("soft-keyboard input consumes a one-shot modifier and reports the updated s
 	assert.deepEqual(s.messages.at(-1), { type: "termMods", ctrl: 0, alt: 0 });
 });
 
+test("native typing applies Ctrl once and reports that it was consumed", () => {
+	const s = setup();
+	s.run('hookTermMods(xterm()); termKeys.mod("ctrl"); termKeys.type("a"); termKeys.type("a")');
+	assert.deepEqual(s.inputs, ["\x01", "a"]);
+	assert.equal(s.run("tmods.ctrl"), 0);
+	assert.deepEqual(s.messages.at(-1), { type: "termMods", ctrl: 0, alt: 0 });
+	assert.equal(s.vibrations(), 0);
+});
+
+test("native typing forwards unmodified text without using paste", () => {
+	const s = setup();
+	s.run('hookTermMods(xterm()); termKeys.type("hello")');
+	assert.deepEqual(s.inputs, ["hello"]);
+	assert.deepEqual(s.pastes, []);
+});
+
+test("native typing preserves locked Ctrl and consumes one-shot Alt", () => {
+	const s = setup();
+	s.run('hookTermMods(xterm()); termKeys.mod("ctrl"); termKeys.mod("ctrl"); termKeys.mod("alt"); termKeys.type("c"); termKeys.type("a")');
+	assert.deepEqual(s.inputs, ["\x1b\x03", "\x01"]);
+	assert.equal(s.run("tmods.ctrl"), 2);
+	assert.equal(s.run("tmods.alt"), 0);
+});
+
 test("native paste sends text without applying modifiers, and decodes image bytes", async () => {
 	const s = setup();
 	s.run('termKeys.mod("ctrl"); termKeys.paste("hello \\\"world\\\"\\n")');

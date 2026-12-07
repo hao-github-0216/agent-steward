@@ -1,6 +1,23 @@
 {
   "sourceLanguage": "zh-Hant",
   "strings": {
+    "輸入中": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Typing"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輸入中"
+          }
+        }
+      }
+    },
     "終端機按鍵": {
       "extractionState": "manual",
       "localizations": {

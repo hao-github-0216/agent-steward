@@ -255,8 +255,10 @@ struct WebModeTab: View {
     @State private var attachToken = 0
 
     private var regularPad: Bool { UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular }
+    private var showsTerminalKeys: Bool { mode == .terminal && !model.isDemo && model.current != nil && model.phase == .ready }
 
     var body: some View {
+        @Bindable var model = model
         NavigationStack {
             Group {
                 if model.isDemo {
@@ -269,8 +271,16 @@ struct WebModeTab: View {
                     ContentUnavailableView("還沒有專案", systemImage: "tray")
                 }
             }
+            .overlay(alignment: .bottomLeading) {
+                if showsTerminalKeys, model.mode == .terminal {
+                    TerminalInput(isTyping: $model.termTyping, onText: model.web.termType, onKey: model.web.termKey)
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if mode == .terminal, !model.isDemo, model.current != nil, model.phase == .ready {
+                if showsTerminalKeys {
                     TerminalKeyBar()
                 }
             }

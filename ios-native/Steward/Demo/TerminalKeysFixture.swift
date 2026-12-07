@@ -53,6 +53,7 @@ enum TerminalKeysFixture {
     window.setMode = () => {};
     window.selectProject = () => {};
     window.termKeys = {
+        type(text) { record('type:' + JSON.stringify(text)); },
         send(k) {
             record('send:' + k);
             for (const m of ['ctrl', 'alt']) if (mods[m] === 1) mods[m] = 0;

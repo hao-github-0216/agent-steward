@@ -2077,6 +2077,7 @@ async function pasteFromClipboard() {
 	document.addEventListener("pointerdown", (e) => { if (!panel.hidden && !bar.contains(e.target)) panel.hidden = true; });
 })();
 window.termKeys = {
+	type: (text) => xterm()?.input(text, true),
 	send: sendTermKey,
 	mod: toggleTermMod,
 	herdr: (hk) => termSend(`\x02${hk}`),

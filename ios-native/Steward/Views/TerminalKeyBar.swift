@@ -8,8 +8,8 @@ struct TerminalKeyBar: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            TerminalKey(title: "⌨︎", label: String(localized: "叫出或收起鍵盤", bundle: AppLanguage.bundle), code: "kbd") { // i18n-ok: 按鍵符號與代號
-                model.web.termKeyboard()
+            TerminalKey(title: "⌨︎", label: String(localized: "叫出或收起鍵盤", bundle: AppLanguage.bundle), code: "kbd", modifier: model.termTyping ? 1 : 0) { // i18n-ok: 按鍵符號與代號
+                model.termTyping.toggle()
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -196,10 +196,15 @@ private struct TerminalKey: View {
         .buttonStyle(TerminalKeyStyle(modifier: modifier, pressing: pressed))
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityIdentifier("termkey-\(code)") // i18n-ok: 按鍵測試識別碼
-        .accessibilityValue(modifier == 2 ? String(localized: "鎖住", bundle: AppLanguage.bundle) : modifier == 1 ? String(localized: "用一次", bundle: AppLanguage.bundle) : "")
+        .accessibilityValue(accessibilityValue)
         .accessibilityAction { activate() }
         .onDisappear { repeatTask?.cancel() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { repeatTask?.cancel() } }
+    }
+
+    private var accessibilityValue: String {
+        if code == "kbd" { return modifier > 0 ? String(localized: "輸入中", bundle: AppLanguage.bundle) : "" } // i18n-ok: 按鍵代號
+        return modifier == 2 ? String(localized: "鎖住", bundle: AppLanguage.bundle) : modifier == 1 ? String(localized: "用一次", bundle: AppLanguage.bundle) : ""
     }
 
     private func activate() {

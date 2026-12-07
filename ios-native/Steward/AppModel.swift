@@ -110,7 +110,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(mode.rawValue, forKey: "mode")
             web.setMode(mode)
-            if mode != oldValue { readerFullScreen = nil }
+            if mode != oldValue { readerFullScreen = nil; termTyping = false }
         }
     }
     var showProjectPicker = false
@@ -173,6 +173,7 @@ final class AppModel {
     var needSpace: String?
     var termState = TermState()
     var termMods = (ctrl: 0, alt: 0)
+    var termTyping = false
 
     var terminalKeysFixture: Bool {
         #if DEBUG
@@ -400,6 +401,7 @@ final class AppModel {
         needSpace = nil
         termState = TermState()
         termMods = (ctrl: 0, alt: 0)
+        termTyping = false
     }
 
     func setServer(_ url: URL) {
