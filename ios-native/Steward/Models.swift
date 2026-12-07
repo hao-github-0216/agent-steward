@@ -241,6 +241,7 @@ struct Suggestions: Codable {
 
 struct AuthStatus: Codable {
     var authed: Bool
+    var unlocked: Bool?
     var how: String?
     var user: String?
     var hasPassword: Bool?

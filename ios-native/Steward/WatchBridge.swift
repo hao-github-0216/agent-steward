@@ -192,8 +192,9 @@ final class WatchBridge: NSObject, WCSessionDelegate {
         guard project.private != true else { throw WatchProtocolError.privateProject }
     }
 
-    private static func errorCode(_ error: Error) -> String {
+    static func errorCode(_ error: Error) -> String {
         if error is CancellationError { return WatchProtocolError.unavailable.rawValue }
+        if let error = error as? APIError, case .locked = error { return WatchProtocolError.locked.rawValue }
         return (error as? WatchProtocolError)?.rawValue ?? error.localizedDescription
     }
 

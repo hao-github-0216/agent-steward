@@ -1,6 +1,23 @@
 {
   "sourceLanguage" : "zh-Hant",
   "strings" : {
+    "NSFaceIDUsageDescription" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Face ID to unlock Agent Steward"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 Face ID 解鎖專案管家"
+          }
+        }
+      }
+    },
     "CFBundleDisplayName" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -66,6 +66,7 @@ targets:
           NSAllowsLocalNetworking: true
         NSLocalNetworkUsageDescription: 連到你電腦上的專案管家
         NSCameraUsageDescription: 拍照附在問管家的問題裡
+        NSFaceIDUsageDescription: 用 Face ID 解鎖專案管家
         ITSAppUsesNonExemptEncryption: false
         UIBackgroundModes: [remote-notification]
         NSUserActivityTypes: [io.github.haogithub0216.agentsteward.native.open]

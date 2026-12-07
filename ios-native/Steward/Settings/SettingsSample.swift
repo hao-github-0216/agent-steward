@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// 設定範例只保存在記憶體，重新啟動 App 後還原。
@@ -21,12 +22,17 @@ final class SettingsSample {
     private var loginActive = false
     private var loginPolls = 0
     private var passwordSet = true
+    private var authed: Bool
+    private var unlocked = true
+    private var devices: [String: [String: Any]] = [:]
+    private var challenges: [String: String] = [:]
 
-    init(demo: Bool = false, desktop: Bool = true, failingWrites: Bool = false, updateScenario: UpdateScenario = .currentDesktop) {
+    init(demo: Bool = false, desktop: Bool = true, failingWrites: Bool = false, updateScenario: UpdateScenario = .currentDesktop, authed: Bool = true) {
         self.demo = demo
         self.desktop = updateScenario == .currentDesktop ? desktop : false
         self.failingWrites = failingWrites
         self.updateScenario = updateScenario
+        self.authed = authed
     }
 
     private static let initialSettings: [String: Any] = [
@@ -36,7 +42,7 @@ final class SettingsSample {
         "paths": ["createRoot": "~/Projects", "privacy": ["~/Private"], "usePiPrivacy": false],
         "code": ["autoFetch": "ask", "autoFetchMinutes": 3],
         "cards": ["defaultAgent": ""],
-        "access": ["passwordHash": "set", "tailscale": ["enabled": false], "tailscaleUsers": ["tester@example.invalid"], "lan": ["enabled": false]],
+        "access": ["passwordHash": "set", "tailscale": ["enabled": false], "tailscaleUsers": [], "lan": ["enabled": false]],
         "server": ["publicUrl": "", "port": 8800, "terminalPort": 8801, "hosts": ["127.0.0.1"]],
         "providers": [
             ["id": "openai", "type": "builtin", "builtin": "openai", "auth": "apiKey", "name": "OpenAI", "apiKey": "••••test"],
@@ -75,6 +81,12 @@ final class SettingsSample {
         ]
     }
 
+    private static func base64URLData(_ value: String) -> Data? {
+        var base64 = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while base64.count % 4 != 0 { base64 += "=" }
+        return Data(base64Encoded: base64)
+    }
+
     func response(for request: URLRequest, body: Data?) -> (Int, [String: Any]) {
         lock.lock()
         defer { lock.unlock() }
@@ -83,7 +95,7 @@ final class SettingsSample {
         let input = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         switch (method, path) {
         case ("GET", "/api/auth/status"):
-            return (200, ["authed": true, "how": demo ? "demo" : "tailscale", "hasPassword": passwordSet, "local": false])
+            return (200, ["authed": authed, "unlocked": authed && unlocked, "how": demo ? "demo" : "password", "hasPassword": passwordSet, "local": false])
         case ("GET", "/api/board"):
             return (200, ["projects": [], "cards": [], "spaceInfo": [:]])
         case ("GET", "/api/current"): return (200, [:])
@@ -140,9 +152,63 @@ final class SettingsSample {
         case ("POST", "/api/settings/login"):
             if !demo { loginActive = true; loginPolls = 0 }
             return (200, ["session": "0123456789abcdef01234567"])
-        case ("POST", "/api/settings/logout-provider"), ("POST", "/api/settings/test-notify"), ("POST", "/api/push/test"), ("POST", "/api/auth/login"), ("POST", "/api/auth/logout"), ("POST", "/api/desktop/update"):
+        case ("POST", "/api/settings/logout-provider"), ("POST", "/api/settings/test-notify"), ("POST", "/api/push/test"), ("POST", "/api/desktop/update"):
             return (200, ["ok": true])
+        case ("POST", "/api/auth/login"):
+            authed = true
+            unlocked = true
+            return (200, ["ok": true])
+        case ("POST", "/api/auth/unlock"):
+            guard authed else { return (401, ["error": "Login required", "login": true]) }
+            unlocked = true
+            return (200, ["ok": true])
+        case ("POST", "/api/auth/logout"):
+            authed = false
+            unlocked = false
+            return (200, ["ok": true])
+        case ("POST", "/api/auth/device/register"):
+            guard authed && unlocked else { return (401, ["error": "Locked", "locked": true]) }
+            guard let publicKey = input["publicKey"] as? String,
+                  let keyData = Self.base64URLData(publicKey),
+                  keyData.count == 65, keyData.first == 0x04,
+                  (try? P256.Signing.PublicKey(x963Representation: keyData)) != nil else {
+                return (400, ["error": "Invalid public key"])
+            }
+            let id = UUID().uuidString
+            let now = ISO8601DateFormatter().string(from: .now)
+            devices[id] = ["id": id, "name": input["name"] as? String ?? "iPhone", "publicKey": publicKey, "createdAt": now, "lastUsedAt": now]
+            return (200, ["id": id])
+        case ("POST", "/api/auth/device/challenge"):
+            guard let id = input["id"] as? String, devices[id] != nil else { return (404, ["error": "Device not found"]) }
+            let challenge = UUID().uuidString
+            challenges[challenge] = id
+            return (200, ["challenge": challenge])
+        case ("POST", "/api/auth/device/login"):
+            guard let id = input["id"] as? String, devices[id] != nil,
+                  let challenge = input["challenge"] as? String,
+                  challenges.removeValue(forKey: challenge) == id,
+                  let keyString = devices[id]?["publicKey"] as? String,
+                  let keyData = Self.base64URLData(keyString),
+                  let key = try? P256.Signing.PublicKey(x963Representation: keyData),
+                  let signatureString = input["signature"] as? String,
+                  let signatureData = Self.base64URLData(signatureString),
+                  let signature = try? P256.Signing.ECDSASignature(derRepresentation: signatureData),
+                  key.isValidSignature(signature, for: DeviceKey.loginMessage(challenge: challenge, id: id)) else {
+                return (401, ["error": "Invalid device signature"])
+            }
+            devices[id]?["lastUsedAt"] = ISO8601DateFormatter().string(from: .now)
+            authed = true
+            unlocked = true
+            return (200, ["ok": true])
+        case ("GET", "/api/auth/credentials"):
+            let list = devices.values.map { device in device.filter { $0.key != "publicKey" } }
+            return (200, ["credentials": [], "devices": list])
         default:
+            if method == "DELETE", path.hasPrefix("/api/auth/credentials/") {
+                let id = request.url?.lastPathComponent ?? ""
+                guard devices.removeValue(forKey: id) != nil else { return (404, ["error": "Device not found"]) }
+                return (200, ["ok": true])
+            }
             if path.hasPrefix("/api/settings/login/") {
                 // 示範登入直接完成，不提供會開啟瀏覽器的網址。
                 if demo { return (200, ["ok": true, "status": "done"]) }

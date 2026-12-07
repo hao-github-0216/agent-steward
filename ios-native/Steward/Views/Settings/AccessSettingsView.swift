@@ -9,6 +9,7 @@ struct AccessSettingsView: View {
     @State private var repeated = ""
     @State private var changingPassword = false
     @State private var changingTailscale = false
+    @State private var changingFaceID = false
     @State private var confirmLogout = false
     @FocusState private var passwordFocus: Int?
 
@@ -36,12 +37,25 @@ struct AccessSettingsView: View {
                 Button(hasPassword ? String(localized: "修改密碼", bundle: AppLanguage.bundle) : String(localized: "設定密碼", bundle: AppLanguage.bundle)) { passwordFocus = nil; Task { await setPassword() } }
                     .disabled(changingPassword || next.isEmpty)
                 if changingPassword { ProgressView("設定中…") }
-                if store.auth?.how == "password" {
+                if store.auth?.authed == true, !model.isDemo {
                     Button("登出這個瀏覽器", role: .destructive) { confirmLogout = true }
                 }
             } header: { Text("管理密碼") } footer: {
-                Text((hasPassword ? String(localized: "已設定。", bundle: AppLanguage.bundle) : String(localized: "還沒設定:目前只有這台電腦本身能使用專案管家。", bundle: AppLanguage.bundle)) + String(localized: "從別的裝置、瀏覽器登入時要輸入這組密碼(Tailscale 本人的裝置免密碼)。", bundle: AppLanguage.bundle))
+                Text("每台裝置、瀏覽器都要用這組管理密碼登入，經 Tailscale 連進來也一樣。")
             }
+            Section {
+                Toggle("用 Face ID 解鎖", isOn: Binding(get: { model.appLock.enabled }, set: { enabled in
+                    Task {
+                        changingFaceID = true
+                        defer { changingFaceID = false }
+                        do { try await model.setFaceIDLock(enabled) }
+                        catch { store.error = error.localizedDescription }
+                    }
+                }))
+                .disabled(changingFaceID)
+                .accessibilityIdentifier("access.faceIDLock")
+                if changingFaceID { ProgressView("設定中…") }
+            } header: { Text("這支裝置") }
             Section {
                 Toggle("開啟 Tailscale 遠端存取", isOn: Binding(get: { tailscaleEnabled }, set: { value in
                     Task {
@@ -58,10 +72,9 @@ struct AccessSettingsView: View {
                 if tailscaleEnabled, let url = settingsWebURL(store.settings.string("server.publicUrl")) {
                     Link(url.absoluteString, destination: url).textSelection(.enabled)
                 }
-                SettingsTextField(String(localized: "免密碼的 Tailscale 帳號(一行一個)", bundle: AppLanguage.bundle), path: "access.tailscaleUsers", multiline: true)
             } header: { Text("Tailscale 遠端存取") } footer: {
                 Text(store.response?.detected?.tailscale == true
-                     ? String(localized: "從任何地方經 Tailscale 連進來,有 https 網址(手機複製貼上才能用)。下面這些帳號的個人裝置(手機、筆電)免密碼;其他人要用管理密碼登入。", bundle: AppLanguage.bundle)
+                     ? String(localized: "從任何地方經 Tailscale 連進來,有 https 網址(手機複製貼上才能用)。", bundle: AppLanguage.bundle)
                      : String(localized: "這台電腦沒有偵測到 Tailscale。裝好並登入 Tailscale 後,這裡就能開啟。", bundle: AppLanguage.bundle))
             }
             Section {

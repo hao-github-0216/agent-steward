@@ -9,6 +9,7 @@ enum WatchProtocolError: String, Error {
     case notFound
     case invalidMove
     case unavailable
+    case locked
 }
 
 protocol WatchVersioned: Codable {

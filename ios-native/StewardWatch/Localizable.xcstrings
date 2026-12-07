@@ -1,6 +1,23 @@
 {
   "sourceLanguage": "zh-Hant",
   "strings": {
+    "locked" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please unlock Agent Steward on your iPhone"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在 iPhone 上解鎖管家"
+          }
+        }
+      }
+    },
     "已送出追問": {
       "extractionState": "manual",
       "localizations": {

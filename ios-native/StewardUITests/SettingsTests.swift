@@ -7,7 +7,7 @@ final class SettingsTests: XCTestCase {
 
     private func launch(failingWrites: Bool = false, updateScenario: String = "currentDesktop") -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW", "-settingsFixture", "YES", "-noPush", "YES", "-mode", "board", "-settingsFixtureFailure", failingWrites ? "YES" : "NO", "-settingsFixtureUpdate", updateScenario]
+        app.launchArguments = ["-AppleLanguages", "(zh-Hant)", "-AppleLocale", "zh_TW", "-settingsFixture", "YES", "-noPush", "YES", "-mode", "board", "-settingsFixtureFailure", failingWrites ? "YES" : "NO", "-settingsFixtureUpdate", updateScenario, "-faceIDLock", "YES", "-fakeBiometrics", "success"]
         app.launch()
         let title = app.navigationBars.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "選專案")).firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 20), "未經 fixture 登入進入 App")
@@ -76,6 +76,28 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(record["path"] as? String, "/api/settings")
         let body = try XCTUnwrap(record["body"] as? [String: Any])
         XCTAssertTrue(NSDictionary(dictionary: body).isEqual(to: ["settings": expected]), "PUT 不應夾帶未修改的設定: \(body)")
+    }
+
+    func testFaceIDToggleDeletesAndRegistersThisDevice() {
+        let app = launch()
+        defer { app.terminate() }
+        open("access", in: app)
+        let toggle = app.switches["access.faceIDLock"]
+        reveal(toggle, in: app)
+        XCTAssertEqual(toggle.value as? String, "1")
+        XCTAssertFalse(element(app, "access.tailscaleUsers").exists)
+        flip(toggle)
+        let state = element(app, "fixture-device-state")
+        reveal(state, in: app)
+        expectation(for: NSPredicate(format: "label == %@", "{\"devices\":0,\"localKey\":false}"), evaluatedWith: state)
+        waitForExpectations(timeout: 10)
+        XCTAssertEqual(toggle.value as? String, "0")
+        reveal(toggle, in: app)
+        flip(toggle)
+        reveal(state, in: app)
+        expectation(for: NSPredicate(format: "label == %@", "{\"devices\":1,\"localKey\":true}"), evaluatedWith: state)
+        waitForExpectations(timeout: 10)
+        XCTAssertEqual(toggle.value as? String, "1")
     }
 
     func testAllEightNativePagesAndScreenshots() {

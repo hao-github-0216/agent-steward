@@ -79,6 +79,8 @@ struct LoginView: View {
             Form {
                 Section {
                     SecureField("管理密碼", text: $password)
+                        .textContentType(.password)
+                        .accessibilityIdentifier("login.password")
                         .submitLabel(.go)
                         .onSubmit(go)
                 } header: {

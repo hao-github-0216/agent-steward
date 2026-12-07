@@ -5,6 +5,7 @@ struct StewardApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
     @State private var push = PushState.shared
+    @State private var privacyShield = AppPrivacyShield()
     @Environment(\.scenePhase) private var scenePhase
 
     #if DEBUG
@@ -13,6 +14,7 @@ struct StewardApp: App {
             SettingsFixture.install()
             let fixtureModel = AppModel()
             fixtureModel.setServer(SettingsFixture.base)
+            SettingsFixture.prepare(model: fixtureModel)
             _model = State(initialValue: fixtureModel)
         }
     }
@@ -60,10 +62,27 @@ struct StewardApp: App {
                         push.pendingLink = nil
                     }
                 }
-                .onChange(of: scenePhase) { _, now in
-                    // 回到前景:更新一次、接回即時事件、跟上別的裝置換過的專案;到背景就先斷開(iOS 本來就會停掉)
-                    if now == .active, case .ready = model.phase { model.startEvents(); Task { await model.refresh(); await model.syncCurrentFromServer() } }
-                    if now == .background { model.stopEvents(); model.code.flushDrafts() }
+                .onChange(of: scenePhase, initial: true) { _, now in
+                    APIActivity.shared.update(active: now == .active)
+                    if now == .active {
+                        model.lockOnResumeIfNeeded()
+                        privacyShield.hide()
+                        Task {
+                            if model.phase == .locked { await model.autoUnlockIfNeeded() }
+                            else if model.phase == .ready {
+                                model.startEvents()
+                                await model.refresh()
+                                if model.phase == .ready { await model.syncCurrentFromServer() }
+                            }
+                        }
+                    } else {
+                        privacyShield.show()
+                        if now == .background {
+                            model.appLock.didEnterBackground()
+                            model.stopEvents()
+                            model.code.flushDrafts()
+                        }
+                    }
                 }
         }
     }
@@ -71,11 +90,12 @@ struct StewardApp: App {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @State private var connectedOnce = false
 
     var body: some View {
         ZStack {
-            // 分頁容器從啟動就建立，其他畫面蓋在上面
-            AppShell()
+            // 第一次解鎖後才建立分頁，後續鎖定時保留分頁狀態。
+            if connectedOnce || model.phase == .ready { AppShell() }
             if model.phase != .ready {
                 Group {
                     switch model.phase {
@@ -88,6 +108,8 @@ struct RootView: View {
                         }
                     case .needPassword(let why):
                         LoginView(reason: why)
+                    case .locked:
+                        LockView()
                     case .offline(let why):
                         OfflineView(reason: why)
                     case .ready:
@@ -99,5 +121,37 @@ struct RootView: View {
                 .accessibilityAddTraits(.isModal)
             }
         }
+        .onChange(of: model.phase) { _, phase in
+            if phase == .ready { connectedOnce = true }
+        }
+    }
+}
+
+/// 以獨立視窗遮住整個 App，包括已開啟的表單與對話框。
+@MainActor
+private final class AppPrivacyShield {
+    private var windows: [UIWindow] = []
+
+    func show() {
+        guard windows.isEmpty else { return }
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            let window = UIWindow(windowScene: scene)
+            window.windowLevel = .alert + 1
+            window.rootViewController = UIHostingController(rootView:
+                ZStack {
+                    Color(.systemBackground).ignoresSafeArea()
+                    CatLogo().frame(width: 84, height: 84)
+                }
+                .accessibilityIdentifier("app.privacyShield")
+            )
+            window.isUserInteractionEnabled = false
+            window.isHidden = false
+            windows.append(window)
+        }
+    }
+
+    func hide() {
+        for window in windows { window.isHidden = true }
+        windows.removeAll()
     }
 }

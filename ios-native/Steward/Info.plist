@@ -40,6 +40,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>拍照附在問管家的問題裡</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>用 Face ID 解鎖專案管家</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>連到你電腦上的專案管家</string>
 	<key>NSUserActivityTypes</key>

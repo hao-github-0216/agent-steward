@@ -5,9 +5,20 @@ import SwiftUI
 import WebKit
 
 @MainActor
+enum WebSession {
+    static func copyCookies(for url: URL, to store: WKHTTPCookieStore) async {
+        let cookies = HTTPCookieStorage.shared.cookies(for: url) ?? []
+        for cookie in cookies where cookie.name == "steward_session" {
+            await store.setCookie(cookie)
+        }
+    }
+}
+
+@MainActor
 final class WebStore {
     weak var model: AppModel?
     private var main: WKWebView?
+    private var loadTask: Task<Void, Never>?
     /// 網頁載好了沒(網頁送 ready 才算);還沒好之前叫的換模式、換專案,等 ready 時再對一次
     private var ready = false
     private lazy var bridge = WebBridge { [weak self] msg in
@@ -44,7 +55,16 @@ final class WebStore {
     }
 
     func load() {
-        if let main, let u = url { ready = false; main.load(URLRequest(url: u)) }
+        loadTask?.cancel()
+        guard let main, let u = url, let base = model?.server, model?.phase == .ready else { return }
+        ready = false
+        loadTask = Task { [weak self, weak main] in
+            guard let main else { return }
+            await WebSession.copyCookies(for: base, to: main.configuration.websiteDataStore.httpCookieStore)
+            guard !Task.isCancelled, let self, self.main === main,
+                  self.model?.server == base, self.model?.phase == .ready else { return }
+            main.load(URLRequest(url: u))
+        }
     }
 
     private func js(_ s: String) { if ready { main?.evaluateJavaScript(s) } }
@@ -103,6 +123,8 @@ final class WebStore {
     }
 
     func reset() {
+        loadTask?.cancel()
+        loadTask = nil
         main?.stopLoading()
         main?.configuration.userContentController.removeScriptMessageHandler(forName: "steward")
         main?.removeFromSuperview()
@@ -220,8 +242,9 @@ struct WebPage: View {
             if model.isDemo {
                 DemoWebUnavailableView()
             } else if let url {
-                OneShotWebView(url: url, bridge: bridged) { msg in
+                OneShotWebView(url: url, bridge: bridged, sessionVersion: model.webSessionVersion) { msg in
                     let t = msg["type"] as? String
+                    if t == "locked" { model.lock(); dismiss() }
                     if t == "settingsClosed" || t == "dialogClosed" { dismiss() }
                 }
                 .ignoresSafeArea(edges: .bottom)
@@ -245,7 +268,10 @@ struct DemoWebUnavailableView: View {
 struct OneShotWebView: UIViewRepresentable {
     let url: URL
     var bridge = true
+    var sessionVersion = 0
     let onMessage: @MainActor ([String: Any]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -253,14 +279,37 @@ struct OneShotWebView: UIViewRepresentable {
         let v = WKWebView(frame: .zero, configuration: config)
         v.isInspectable = true
         v.allowsBackForwardNavigationGestures = true
-        v.load(URLRequest(url: url))
+        context.coordinator.load(v, url: url, version: sessionVersion)
         return v
     }
 
-    func updateUIView(_ v: WKWebView, context: Context) {}
+    func updateUIView(_ v: WKWebView, context: Context) {
+        context.coordinator.load(v, url: url, version: sessionVersion)
+    }
 
-    static func dismantleUIView(_ v: WKWebView, coordinator: ()) {
+    static func dismantleUIView(_ v: WKWebView, coordinator: Coordinator) {
+        coordinator.task?.cancel()
         v.configuration.userContentController.removeScriptMessageHandler(forName: "steward")
+    }
+
+    @MainActor
+    final class Coordinator {
+        var task: Task<Void, Never>?
+        private var loadedURL: URL?
+        private var loadedVersion: Int?
+
+        func load(_ view: WKWebView, url: URL, version: Int) {
+            guard loadedURL != url || loadedVersion != version else { return }
+            loadedURL = url
+            loadedVersion = version
+            task?.cancel()
+            task = Task { [weak view] in
+                guard let view else { return }
+                await WebSession.copyCookies(for: url, to: view.configuration.websiteDataStore.httpCookieStore)
+                guard !Task.isCancelled else { return }
+                view.load(URLRequest(url: url))
+            }
+        }
     }
 }
 

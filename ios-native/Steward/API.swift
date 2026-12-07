@@ -1,17 +1,41 @@
 // 跟電腦上的專案管家講話。
-// 身分:透過 Tailscale(https://xxx.ts.net)連線時管家自動認得;否則用管理密碼登入,cookie 由系統記住。
+// 登入 cookie 由系統保存;裝置金鑰用來解鎖或重新登入。
 import Foundation
+
+/// 主執行緒更新 App 狀態，背景請求只讀取加鎖保護的旗標。
+final class APIActivity: @unchecked Sendable {
+    static let shared = APIActivity()
+    private let lock = NSLock()
+    private var active = false
+
+    var isActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return active
+    }
+
+    @MainActor func update(active: Bool) {
+        lock.lock()
+        self.active = active
+        lock.unlock()
+    }
+}
+
+extension Notification.Name {
+    static let stewardAPILocked = Notification.Name("StewardAPILocked")
+}
 
 enum APIError: LocalizedError {
     case badURL
     case needLogin(String)
+    case locked(String)
     case server(Int, String)
     case network(String)
 
     var errorDescription: String? {
         switch self {
         case .badURL: String(localized: "管家網址不對", bundle: AppLanguage.bundle)
-        case .needLogin(let why): why
+        case .needLogin(let why), .locked(let why): why
         case .server(let code, let msg): msg.isEmpty ? String(localized: "管家回應錯誤(\(code))", bundle: AppLanguage.bundle) : msg
         case .network(let msg): String(localized: "連不上管家:\(msg)", bundle: AppLanguage.bundle)
         }
@@ -67,6 +91,7 @@ struct API {
         var r = URLRequest(url: url)
         r.httpMethod = method
         r.setValue("application/json", forHTTPHeaderField: "accept")
+        if APIActivity.shared.isActive { r.setValue("1", forHTTPHeaderField: "X-Steward-Active") }
         if let body {
             r.setValue("application/json", forHTTPHeaderField: "content-type")
             r.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -75,6 +100,8 @@ struct API {
     }
 
     func call<T: Decodable>(_ r: URLRequest, slow: Bool = false) async throws -> T {
+        var r = r
+        r.setValue(APIActivity.shared.isActive ? "1" : nil, forHTTPHeaderField: "X-Steward-Active")
         let data: Data
         let resp: URLResponse
         do {
@@ -84,7 +111,15 @@ struct API {
         }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 || code == 403 {
-            let msg = (try? JSONDecoder().decode([String: String?].self, from: data))?["error"] ?? nil
+            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let msg = object?["error"] as? String
+            if code == 401, object?["locked"] as? Bool == true {
+                let why = msg ?? String(localized: "專案管家已鎖定", bundle: AppLanguage.bundle)
+                await MainActor.run {
+                    NotificationCenter.default.post(name: .stewardAPILocked, object: base, userInfo: ["reason": why])
+                }
+                throw APIError.locked(why)
+            }
             throw APIError.needLogin(msg ?? String(localized: "請先登入", bundle: AppLanguage.bundle))
         }
         guard (200..<300).contains(code) else {
@@ -105,6 +140,34 @@ struct API {
     func login(password: String) async throws {
         struct OK: Decodable { var ok: Bool? }
         let _: OK = try await call(request("api/auth/login", method: "POST", body: ["password": password]))
+    }
+
+    func unlock(password: String) async throws {
+        struct OK: Decodable { var ok: Bool? }
+        let _: OK = try await call(request("api/auth/unlock", method: "POST", body: ["password": password]))
+    }
+
+    func deviceRegister(publicKey: String, name: String) async throws -> String {
+        struct R: Decodable { var id: String }
+        let r: R = try await call(request("api/auth/device/register", method: "POST", body: ["publicKey": publicKey, "name": name]))
+        return r.id
+    }
+
+    func deviceChallenge(id: String) async throws -> String {
+        struct R: Decodable { var challenge: String }
+        let r: R = try await call(request("api/auth/device/challenge", method: "POST", body: ["id": id]))
+        return r.challenge
+    }
+
+    func deviceLogin(id: String, challenge: String, signature: String) async throws {
+        struct OK: Decodable { var ok: Bool? }
+        let _: OK = try await call(request("api/auth/device/login", method: "POST", body: ["id": id, "challenge": challenge, "signature": signature]))
+    }
+
+    func deleteCredential(id: String) async throws {
+        struct OK: Decodable { var ok: Bool? }
+        let escaped = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id
+        let _: OK = try await call(request("api/auth/credentials/\(escaped)", method: "DELETE"))
     }
 
     func board() async throws -> Board {

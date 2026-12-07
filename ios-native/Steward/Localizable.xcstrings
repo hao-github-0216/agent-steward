@@ -1,6 +1,227 @@
 {
   "sourceLanguage": "zh-Hant",
   "strings": {
+    "專案管家已鎖定" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent Steward is locked"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "專案管家已鎖定"
+          }
+        }
+      }
+    },
+    "用 Face ID 解鎖" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock with Face ID"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 Face ID 解鎖"
+          }
+        }
+      }
+    },
+    "用 Touch ID 解鎖" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock with Touch ID"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 Touch ID 解鎖"
+          }
+        }
+      }
+    },
+    "用 Optic ID 解鎖" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock with Optic ID"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用 Optic ID 解鎖"
+          }
+        }
+      }
+    },
+    "用裝置密碼解鎖" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock with your device passcode"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用裝置密碼解鎖"
+          }
+        }
+      }
+    },
+    "輸入管家密碼" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the steward password"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輸入管家密碼"
+          }
+        }
+      }
+    },
+    "解鎖專案管家" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock Agent Steward"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解鎖專案管家"
+          }
+        }
+      }
+    },
+    "無法使用裝置金鑰，請輸入管家密碼" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The device key is unavailable. Enter the steward password."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法使用裝置金鑰，請輸入管家密碼"
+          }
+        }
+      }
+    },
+    "第一次使用，請輸入管家密碼" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the steward password to set up this device."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第一次使用，請輸入管家密碼"
+          }
+        }
+      }
+    },
+    "已取消解鎖，請再試一次或輸入管家密碼" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlocking was canceled. Try again or enter the steward password."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消解鎖，請再試一次或輸入管家密碼"
+          }
+        }
+      }
+    },
+    "每台裝置、瀏覽器都要用這組管理密碼登入，經 Tailscale 連進來也一樣。" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every device and browser must sign in with this administrator password, including connections through Tailscale."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每台裝置、瀏覽器都要用這組管理密碼登入，經 Tailscale 連進來也一樣。"
+          }
+        }
+      }
+    },
+    "這支裝置" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This device"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這支裝置"
+          }
+        }
+      }
+    },
+    "從任何地方經 Tailscale 連進來,有 https 網址(手機複製貼上才能用)。" : {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect from anywhere through Tailscale using an HTTPS URL. Copy and paste the URL on your phone."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從任何地方經 Tailscale 連進來,有 https 網址(手機複製貼上才能用)。"
+          }
+        }
+      }
+    },
     "下載桌面 App": {
       "extractionState": "manual",
       "localizations": {

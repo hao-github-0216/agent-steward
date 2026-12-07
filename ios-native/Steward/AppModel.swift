@@ -5,6 +5,8 @@ import Foundation
 import Observation
 import UIKit
 import UserNotifications
+import LocalAuthentication
+import OSLog
 
 enum Mode: String, CaseIterable, Identifiable {
     case board, code, terminal
@@ -59,6 +61,7 @@ final class AppModel {
         case setup // 還沒填管家網址
         case checking
         case needPassword(String)
+        case locked
         case ready
         case offline(String)
     }
@@ -69,6 +72,14 @@ final class AppModel {
         didSet { UserDefaults.standard.set(isDemo, forKey: "isDemo") }
     }
     var phase: Phase = .setup
+    let appLock = AppLock()
+    var lockError: String?
+    private(set) var unlocking = false
+    private(set) var webSessionVersion = 0
+    private var autoUnlockPending = false
+    private var connectionRevision = 0
+    @ObservationIgnored private var lockedObserver: NSObjectProtocol?
+    @ObservationIgnored private var pendingURL: URL?
     /// 管家記得的所有專案(含雜務、總覽、收起來的、停止追蹤的、待登記的資料夾)
     var allProjects: [Project] = []
     var cards: [Card] = []
@@ -181,10 +192,22 @@ final class AppModel {
         }
         if isDemo { server = DemoData.baseURL; currentProjectId = DemoData.projectID }
         phase = server == nil ? .setup : .checking
+        appLock.isDemo = isDemo
+        APIActivity.shared.update(active: UIApplication.shared.applicationState == .active)
         web = WebStore(model: self)
+        lockedObserver = NotificationCenter.default.addObserver(forName: .stewardAPILocked, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let base = note.object as? URL, self.server == base else { return }
+                self.lock(reason: note.userInfo?["reason"] as? String)
+            }
+        }
         snap.terminalText = { [weak self] rect in await self?.web.terminalText(in: rect) }
         code.use(project: currentProjectId)
         WatchBridge.shared.start()
+    }
+
+    deinit {
+        if let lockedObserver { NotificationCenter.default.removeObserver(lockedObserver) }
     }
 
     /// 在程式碼頁打開分頁(檔案或差異):開在目前這一格;iPhone 和窄視窗再推進編輯畫面
@@ -300,6 +323,7 @@ final class AppModel {
         }
         resetConnectionState()
         isDemo = true
+        appLock.isDemo = true
         server = DemoData.baseURL
         currentProjectId = DemoData.projectID
         mode = .board
@@ -315,6 +339,7 @@ final class AppModel {
         resetConnectionState()
         let defaults = UserDefaults.standard
         isDemo = false
+        appLock.isDemo = false
         server = defaults.string(forKey: "serverBeforeDemo").flatMap(API.normalize)
         defaults.set(server?.absoluteString, forKey: "serverURL")
         currentProjectId = defaults.string(forKey: "projectBeforeDemo")
@@ -325,6 +350,11 @@ final class AppModel {
     }
 
     private func resetConnectionState() {
+        connectionRevision += 1
+        appLock.reset()
+        autoUnlockPending = false
+        lockError = nil
+        pendingURL = nil
         stopEvents()
         web.reset()
         allProjects = []
@@ -357,6 +387,7 @@ final class AppModel {
     func setServer(_ url: URL) {
         if url.host == DemoData.baseURL.host { enterDemo(); return }
         if isDemo { leaveDemo() }
+        if server != url { resetConnectionState() }
         server = url
         UserDefaults.standard.set(url.absoluteString, forKey: "serverURL")
         phase = .checking
@@ -364,6 +395,10 @@ final class AppModel {
 
     func forgetServer() {
         if isDemo { leaveDemo(); return }
+        if let server {
+            do { try DeviceKey(server: server).delete() }
+            catch { phase = .offline(error.localizedDescription); return }
+        }
         resetConnectionState()
         server = nil
         UserDefaults.standard.removeObject(forKey: "serverURL")
@@ -372,39 +407,180 @@ final class AppModel {
 
     func connect() async {
         guard let api else { phase = .setup; return }
-        if case .ready = phase {} else { phase = .checking }
+        connectionRevision += 1
+        let revision = connectionRevision
+        if phase != .ready { phase = .checking }
         do {
             let s = try await api.authStatus()
-            guard server == api.base else { return }
+            guard server == api.base, connectionRevision == revision else { return }
+            if appLock.shouldLock() {
+                lock()
+                return
+            }
             if s.authed {
+                if s.unlocked == false { lock(); return }
                 await refresh()
-                guard server == api.base else { return }
+                guard server == api.base, connectionRevision == revision else { return }
+                if case .needPassword = phase { return }
                 await ensureCurrent()
-                guard server == api.base else { return }
+                guard server == api.base, connectionRevision == revision else { return }
+                appLock.didUnlock()
                 phase = .ready
+                webSessionVersion += 1
+                web.load()
                 startEvents()
                 if agents.isEmpty {
                     let list = (try? await api.agents()) ?? []
-                    guard server == api.base else { return }
+                    guard server == api.base, connectionRevision == revision else { return }
                     agents = list
                 }
-                if !isDemo, let link = UserDefaults.standard.string(forKey: "openURL"), let url = URL(string: link) { open(url) }
+                if let url = pendingURL {
+                    pendingURL = nil
+                    open(url)
+                } else if !isDemo, let link = UserDefaults.standard.string(forKey: "openURL"), let url = URL(string: link) {
+                    open(url)
+                }
             } else {
                 phase = .needPassword(s.reason ?? String(localized: "請輸入管家的管理密碼", bundle: AppLanguage.bundle))
             }
-        } catch {
+        } catch APIError.locked(let why) {
             guard server == api.base else { return }
+            lock(reason: why)
+        } catch APIError.needLogin(let why) {
+            guard server == api.base, connectionRevision == revision else { return }
+            phase = .needPassword(why)
+        } catch {
+            guard server == api.base, connectionRevision == revision else { return }
             phase = .offline(error.localizedDescription)
+        }
+    }
+
+    func lock(reason: String? = nil) {
+        guard !isDemo, server != nil else { return }
+        guard phase != .locked else { return }
+        connectionRevision += 1
+        stopEvents()
+        showChat = false
+        showSettings = false
+        showProjectPicker = false
+        drawerOpen = false
+        openCardId = nil
+        chatCardId = nil
+        drawerCardId = nil
+        webSheet = nil
+        needSpace = nil
+        snap.cancel()
+        snap.result = nil
+        pendingPresentation = nil
+        lockError = reason
+        autoUnlockPending = appLock.enabled
+        phase = appLock.enabled ? .locked : .needPassword(reason ?? String(localized: "請輸入管家的管理密碼", bundle: AppLanguage.bundle))
+    }
+
+    func usePassword() {
+        autoUnlockPending = false
+        phase = .needPassword(String(localized: "請輸入管家的管理密碼", bundle: AppLanguage.bundle))
+    }
+
+    func lockOnResumeIfNeeded() {
+        let needsLock = appLock.didBecomeActive()
+        if needsLock, phase == .ready { lock() }
+    }
+
+    func autoUnlockIfNeeded() async {
+        guard phase == .locked, autoUnlockPending, UIApplication.shared.applicationState == .active else { return }
+        autoUnlockPending = false
+        await unlockWithFaceID()
+    }
+
+    func unlockWithFaceID() async {
+        guard !unlocking, phase == .locked, !isDemo,
+              UIApplication.shared.applicationState == .active, let api else { return }
+        unlocking = true
+        lockError = nil
+        let revision = connectionRevision
+        let backgroundRevision = appLock.backgroundRevision
+        defer { unlocking = false }
+        do {
+            let context = try await appLock.gate.authenticate()
+            guard server == api.base, connectionRevision == revision, phase == .locked,
+                  appLock.backgroundRevision == backgroundRevision else { return }
+            let key = DeviceKey(server: api.base)
+            guard let id = key.registeredID, key.exists else {
+                key.registeredID = nil
+                phase = .needPassword(String(localized: "第一次使用，請輸入管家密碼", bundle: AppLanguage.bundle))
+                return
+            }
+            let challenge = try await api.deviceChallenge(id: id)
+            let signature = try key.sign(challenge: challenge, id: id, context: context)
+            try await api.deviceLogin(id: id, challenge: challenge, signature: DeviceKey.base64URL(signature))
+            guard server == api.base, connectionRevision == revision, phase == .locked,
+                  appLock.backgroundRevision == backgroundRevision else { return }
+            appLock.didUnlock()
+            await connect()
+        } catch APIError.server(404, _) {
+            guard server == api.base, connectionRevision == revision else { return }
+            DeviceKey(server: api.base).registeredID = nil
+            phase = .needPassword(String(localized: "第一次使用，請輸入管家密碼", bundle: AppLanguage.bundle))
+        } catch APIError.needLogin(let why) {
+            guard server == api.base, connectionRevision == revision else { return }
+            phase = .needPassword(why)
+        } catch {
+            guard server == api.base, connectionRevision == revision, phase == .locked else { return }
+            if let error = error as? LAError, [.userCancel, .appCancel, .systemCancel].contains(error.code) {
+                lockError = String(localized: "已取消解鎖，請再試一次或輸入管家密碼", bundle: AppLanguage.bundle)
+            } else {
+                lockError = error.localizedDescription
+            }
         }
     }
 
     func login(_ password: String) async {
         guard let api else { return }
         do {
-            try await api.login(password: password)
+            let status = try await api.authStatus()
+            if status.authed { try await api.unlock(password: password) }
+            else { try await api.login(password: password) }
+            guard server == api.base else { return }
+            appLock.didUnlock()
+            if appLock.enabled, !isDemo {
+                do { try await registerDeviceIfNeeded(api: api) }
+                catch { Logger(subsystem: Bundle.main.bundleIdentifier ?? "Steward", category: "DeviceKey").error("Device registration failed: \(error.localizedDescription)") }
+            }
             await connect()
+        } catch APIError.locked(let why) {
+            guard server == api.base else { return }
+            lock(reason: why)
         } catch {
+            guard server == api.base else { return }
             phase = .needPassword(error.localizedDescription)
+        }
+    }
+
+    private func registerDeviceIfNeeded(api: API) async throws {
+        let key = DeviceKey(server: api.base)
+        guard key.registeredID == nil || !key.exists else { return }
+        try key.create()
+        let publicKey = try key.publicKeyX963()
+        let id = try await api.deviceRegister(publicKey: DeviceKey.base64URL(publicKey), name: UIDevice.current.name)
+        guard server == api.base, appLock.enabled, !isDemo else { return }
+        key.registeredID = id
+    }
+
+    func setFaceIDLock(_ enabled: Bool) async throws {
+        appLock.enabled = enabled
+        guard !isDemo, let api else { return }
+        let key = DeviceKey(server: api.base)
+        if !enabled {
+            let id = key.registeredID
+            try key.delete()
+            if let id { try await api.deleteCredential(id: id) }
+        } else {
+            let status = try await api.authStatus()
+            if status.authed, status.unlocked != false {
+                try await registerDeviceIfNeeded(api: api)
+                appLock.didUnlock()
+            }
         }
     }
 
@@ -413,13 +589,14 @@ final class AppModel {
 
     func refresh() async {
         guard let api else { return }
+        let revision = connectionRevision
         loading = true
         defer { loading = false }
         do {
             let b = try await api.board()
             // 管家還沒更新到有分支總覽的版本就沒有(不算錯誤)
             let counts = try? await api.worktreeCounts()
-            guard server == api.base else { return }
+            guard server == api.base, connectionRevision == revision else { return }
             allProjects = b.projects
             cards = b.cards ?? []
             spaces = b.spaceInfo ?? [:]
@@ -432,8 +609,12 @@ final class AppModel {
             if lastError != DemoData.writeNotice { lastError = nil }
             // 目前專案被停止追蹤或收起來了:換到最近活動的專案
             if phase == .ready, let p = current, p.status != "active", let next = projects.first?.id { switchProject(next) }
+        } catch APIError.locked(let why) {
+            guard server == api.base else { return }
+            lock(reason: why)
         } catch APIError.needLogin(let why) {
             guard server == api.base else { return }
+            stopEvents()
             phase = .needPassword(why)
         } catch {
             guard server == api.base else { return }
@@ -444,13 +625,31 @@ final class AppModel {
     // MARK: 即時更新
 
     func startEvents() {
-        guard eventsTask == nil else { return }
+        guard eventsTask == nil, phase == .ready, APIActivity.shared.isActive else { return }
         eventsTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, let api = self.api, let req = try? api.events() else { return }
                 do {
                     let (bytes, resp) = try await API.streamSession.bytes(for: req)
-                    guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw APIError.network("events") }
+                    let code = (resp as? HTTPURLResponse)?.statusCode
+                    if code == 401 || code == 403 {
+                        var body = ""
+                        for try await line in bytes.lines {
+                            body += line
+                            if body.utf8.count > 16_384 { break }
+                        }
+                        guard self.server == api.base, !Task.isCancelled else { return }
+                        let object = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any]
+                        if object?["locked"] as? Bool == true {
+                            self.lock(reason: object?["error"] as? String)
+                        } else {
+                            self.stopEvents()
+                            self.phase = .needPassword(object?["error"] as? String ?? String(localized: "請先登入", bundle: AppLanguage.bundle))
+                        }
+                        return
+                    }
+                    guard code == 200 else { throw APIError.network("events") }
+                    guard self.phase == .ready, !Task.isCancelled else { return }
                     self.live = true
                     for try await line in bytes.lines where line.hasPrefix("data:") {
                         self.scheduleRefresh()
@@ -473,6 +672,7 @@ final class AppModel {
     }
 
     private func scheduleRefresh() {
+        guard phase == .ready else { return }
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
@@ -523,6 +723,7 @@ final class AppModel {
 
     /// 有視窗開著:等它收好再打開這個;沒有就馬上打開
     func present(_ p: Presentation) {
+        guard phase == .ready else { return }
         // 管家側欄開著:工作卡疊在側欄上面;其他視窗先把側欄收起來,收好再開
         if drawerShown {
             if case .card(let id) = p { drawerCardId = id; return }
@@ -537,7 +738,7 @@ final class AppModel {
     /// 根視窗收好了(每個 .sheet 的 onDismiss 都叫這個)。晚一拍再開:這時視窗的開關狀態可能還沒歸零
     func drainPending() {
         DispatchQueue.main.async { [self] in
-            guard let p = pendingPresentation, !anySheetShown else { return }
+            guard phase == .ready, let p = pendingPresentation, !anySheetShown else { return }
             pendingPresentation = nil
             show(p)
         }
@@ -568,6 +769,7 @@ final class AppModel {
     /// 工作卡終端機連結：agentsteward://card/<id>/terminal[?project=<id>]
     func open(_ url: URL) {
         guard url.scheme == "agentsteward" else { return }
+        guard phase == .ready else { pendingURL = url; return }
         let parts = url.pathComponents.filter { $0 != "/" }
         switch url.host() {
         case "nav":
@@ -656,6 +858,8 @@ final class AppModel {
     /// 網頁傳來的訊息(見 web/index.html 的 toApp)
     func handleWeb(_ msg: [String: Any]) {
         switch msg["type"] as? String {
+        case "locked":
+            lock()
         case "project":
             if let id = msg["id"] as? String { switchProject(id, fromWeb: true) }
         case "chat":

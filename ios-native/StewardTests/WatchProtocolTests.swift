@@ -13,6 +13,13 @@ final class WatchProtocolTests: XCTestCase {
              doneCriteria: "Seven readable days", column: column, note: "Choose an icon style")
     }
 
+    @MainActor
+    func testLockedAPIErrorReturnsActionableWatchCode() throws {
+        XCTAssertEqual(WatchBridge.errorCode(APIError.locked("Locked")), WatchProtocolError.locked.rawValue)
+        let response = WatchResponse(ok: false, error: WatchProtocolError.locked.rawValue)
+        XCTAssertEqual(try WatchWire.decode(WatchResponse.self, from: WatchWire.encode(response)), response)
+    }
+
     func testSnapshotRoundTrip() throws {
         let original = WatchSnapshot.make(board: Board(projects: [project()], cards: [card("forecast")]), demo: false)
         let data = try original.encodedForContext()

@@ -70,12 +70,23 @@ final class LocalizationTests: XCTestCase {
         let chinese = try compiled("zh-Hant", table: "InfoPlist")
         XCTAssertEqual(english["CFBundleDisplayName"], "Agent Steward")
         XCTAssertEqual(chinese["CFBundleDisplayName"], "專案管家")
-        for key in ["NSCameraUsageDescription", "NSLocalNetworkUsageDescription", "io.github.haogithub0216.agentsteward.native.tab"] {
+        for key in ["NSCameraUsageDescription", "NSLocalNetworkUsageDescription", "NSFaceIDUsageDescription", "io.github.haogithub0216.agentsteward.native.tab"] {
             let value = try XCTUnwrap(english[key], key)
             XCTAssertFalse(value.isEmpty)
             XCTAssertFalse(containsCJK(value), key)
             XCTAssertNotNil(chinese[key], key)
         }
+    }
+
+    func testWatchLockedErrorHasBothTranslations() throws {
+        let data = try Data(contentsOf: sourceRoot.appendingPathComponent("StewardWatch/Localizable.xcstrings"))
+        let catalog = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let strings = try XCTUnwrap(catalog["strings"] as? [String: [String: Any]])
+        let entry = try XCTUnwrap(strings["locked"]?["localizations"] as? [String: [String: Any]])
+        let chinese = try XCTUnwrap(entry["zh-Hant"]?["stringUnit"] as? [String: String])
+        let english = try XCTUnwrap(entry["en"]?["stringUnit"] as? [String: String])
+        XCTAssertEqual(chinese["value"], "請在 iPhone 上解鎖管家")
+        XCTAssertEqual(english["value"], "Please unlock Agent Steward on your iPhone")
     }
 
     func testPrimaryLanguageSelection() {
