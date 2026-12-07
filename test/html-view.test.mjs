@@ -84,7 +84,7 @@ async function launch(t) {
 		await new Promise((resolve) => setTimeout(resolve, 40));
 	}
 	assert.ok(ready, output);
-	const login = await fetch(base + "/api/auth/login", { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ password }) });
+	const login = await fetch(base + "/api/auth/login", { method: "POST", headers: { ...headers, "content-type": "application/json", origin: base }, body: JSON.stringify({ password }) });
 	assert.equal(login.status, 200);
 	headers.cookie = login.headers.get("set-cookie").split(";")[0];
 	await login.arrayBuffer();

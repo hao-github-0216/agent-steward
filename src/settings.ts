@@ -88,9 +88,11 @@ export interface Settings {
 	access: {
 		/** 管理密碼(scrypt 雜湊;空白 = 還沒設定,只有本機能進來) */
 		passwordHash: string;
+		/** 本機 agent 整合必須帶本機權杖;關閉時保留一版過渡期 */
+		requireLocalToken: boolean;
 		/** Tailscale 遠端存取:經 Tailscale serve 的 https 進來 */
 		tailscale: { enabled: boolean };
-		/** 經 Tailscale 連進來時,這些帳號的個人裝置免密碼 */
+		/** 保留舊設定的帳號清單,不再用來免密碼放行 */
 		tailscaleUsers: string[];
 		/** 區網存取:同一個 Wi-Fi 的裝置用密碼登入(要重新啟動) */
 		lan: { enabled: boolean };
@@ -129,7 +131,7 @@ export const DEFAULTS: Settings = {
 	patrol: { enabled: true, everyHours: 24, maxCards: 2, checks: { docs: true, untracked: true, ci: true, state: true }, extra: "" },
 	code: { autoFetch: "ask", autoFetchMinutes: 3 },
 	server: { port: 8791, terminalPort: 8792, hosts: ["127.0.0.1"], tailnetBindReviewed: false, publicUrl: "" },
-	access: { passwordHash: "", tailscale: { enabled: false }, tailscaleUsers: [], lan: { enabled: false } },
+	access: { passwordHash: "", requireLocalToken: false, tailscale: { enabled: false }, tailscaleUsers: [], lan: { enabled: false } },
 	paths: { createRoot: "~", privacy: [], usePiPrivacy: false },
 	aiDetected: false,
 	setupDone: false,

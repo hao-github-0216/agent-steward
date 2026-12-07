@@ -1023,7 +1023,7 @@ try {
 		const r = await realFetch(input, init);
 		const u = typeof input === "string" ? input : input?.url ?? "";
 		if ((r.status === 401 || r.status === 403) && /^\/api\//.test(u) && !u.startsWith("/api/auth/")) {
-			r.clone().json().then((d) => { if (d && "login" in d) showLogin(d); }).catch(() => {});
+			r.clone().json().then((d) => { if (d && ("login" in d || d.locked === true)) showLogin(d); }).catch(() => {});
 		}
 		return r;
 	};
@@ -2170,7 +2170,7 @@ function renderSettings() {
 			<div class="row"><label class="field">${tr("快捷鍵")}<input type="text" id="snapKeyIn" readonly value="${esc(pref("steward.snapKey") || window.snapKeyDefault || "Alt+S")}"></label><button type="button" class="small" id="snapKeyReset">${tr("還原成 {value}", { value: esc(window.snapKeyDefault || "Alt+S") })}</button></div>`,
 		access: `
 			<h4>${tr("管理密碼")}</h4>
-			<div class="hint">${tr("{value}從別的裝置、瀏覽器登入時要輸入這組密碼(Tailscale 本人的裝置免密碼)。", { value: setState.auth?.hasPassword ? tr("已設定。") : tr("<b>還沒設定</b>:目前只有這台電腦本身能使用專案管家。") })}</div>
+			<div class="hint">${tr("{value}每台裝置、瀏覽器都要用這組管理密碼登入,經 Tailscale 連進來也一樣。", { value: setState.auth?.hasPassword ? tr("已設定。") : tr("<b>還沒設定</b>:目前只有這台電腦本身能使用專案管家。") })}</div>
 			<div class="row">
 				${setState.auth?.hasPassword ? `<label class="field">${tr("目前的密碼")}<input type="password" id="pwCur" autocomplete="current-password"></label>` : ""}
 				<label class="field">${tr("新密碼(至少 8 個字)")}<input type="password" id="pwNew" autocomplete="new-password"></label>
@@ -2178,9 +2178,8 @@ function renderSettings() {
 			</div>
 			<div><button class="small" id="pwSet">${setState.auth?.hasPassword ? tr("修改密碼") : tr("設定密碼")}</button>${setState.auth?.how === "password" ? ` <button class="small" id="logoutBtn">${tr("登出這個瀏覽器")}</button>` : ""}</div>
 			<h4>${tr("Tailscale 遠端存取")}</h4>
-			<div class="hint">${detected.tailscale ? tr("從任何地方經 Tailscale 連進來,有 https 網址(手機複製貼上才能用)。下面這些帳號的個人裝置(手機、筆電)免密碼;其他人要用管理密碼登入。") : tr("這台電腦沒有偵測到 Tailscale。裝好並登入 Tailscale 後,這裡就能開啟。")}</div>
+			<div class="hint">${detected.tailscale ? tr("從任何地方經 Tailscale 連進來,有 https 網址(手機複製貼上才能用)。經 Tailscale 連進來也要用管理密碼登入。") : tr("這台電腦沒有偵測到 Tailscale。裝好並登入 Tailscale 後,這裡就能開啟。")}</div>
 			<label><input type="checkbox" id="tsToggle" ${s.access.tailscale.enabled ? "checked" : ""} ${detected.tailscale ? "" : "disabled"}> ${tr("開啟 Tailscale 遠端存取{value}", { value: s.access.tailscale.enabled && s.server.publicUrl ? `:<a href="${esc(s.server.publicUrl)}" target="_blank">${esc(s.server.publicUrl)}</a>` : "" })}</label>
-			<label class="field">${tr("免密碼的 Tailscale 帳號(一行一個)")}<textarea data-k="access.tailscaleUsers" data-lines>${esc(s.access.tailscaleUsers.join("\n"))}</textarea></label>
 			<h4>${tr("區網存取")}</h4>
 			<div class="hint">${tr("同一個 Wi-Fi 的裝置可以打開專案管家,要用管理密碼登入{n}。改了要重新啟動管家才生效。", { n: detected.lanIps?.length ? tr(",網址:{value}", { value: detected.lanIps.map((ip) => `http://${ip}:${detected.port}/`).join(tr("、")) }) : "" })}</div>
 			<label><input type="checkbox" data-k="access.lan.enabled" ${s.access.lan.enabled ? "checked" : ""} ${setState.auth?.hasPassword ? "" : "disabled"}> ${tr("開啟區網存取{value}", { value: setState.auth?.hasPassword ? "" : tr("(先設定管理密碼)") })}</label>

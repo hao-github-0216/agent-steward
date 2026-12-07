@@ -97,7 +97,7 @@ async function main(t, desktop, options) {
 	return { ...f, ...proc, base, health };
 }
 async function put(base, patch) {
-	const response = await fetch(base + "/api/settings", { method: "PUT", headers: { "content-type": "application/json", connection: "close" }, body: JSON.stringify({ settings: patch }) });
+	const response = await fetch(base + "/api/settings", { method: "PUT", headers: { "content-type": "application/json", connection: "close", origin: base }, body: JSON.stringify({ settings: patch }) });
 	const data = await response.json();
 	assert.equal(response.status, 200, JSON.stringify(data));
 	return data;
@@ -460,7 +460,7 @@ test("service App download button opens downloadUrl in a new tab in both languag
 
 test("desktop update API emits only the fixed command and persists autoUpdate", { timeout: 30_000 }, async (t) => {
 	const f = await main(t, true);
-	const request = (body) => fetch(f.base + "/api/desktop/update", { method: "POST", headers: { "content-type": "application/json", connection: "close" }, body: JSON.stringify(body) });
+	const request = (body) => fetch(f.base + "/api/desktop/update", { method: "POST", headers: { "content-type": "application/json", connection: "close", origin: f.base }, body: JSON.stringify(body) });
 	for (const body of [{ url: "https://example.invalid/evil" }, { version: "99.0.0" }, { tag: "v99.0.0" }, [], null]) {
 		assert.equal((await request(body)).status, 400);
 	}
@@ -471,7 +471,7 @@ test("desktop update API emits only the fixed command and persists autoUpdate", 
 	await waitFor(() => f.output().includes('@@desktop {"cmd":"update"}\n'));
 	assert.equal(f.output().split('@@desktop {"cmd":"update"}\n').length - 1, 1);
 	for (const value of ["false", 0, null]) {
-		const invalid = await fetch(f.base + "/api/settings", { method: "PUT", headers: { "content-type": "application/json", connection: "close" }, body: JSON.stringify({ settings: { desktop: { autoUpdate: value } } }) });
+		const invalid = await fetch(f.base + "/api/settings", { method: "PUT", headers: { "content-type": "application/json", connection: "close", origin: f.base }, body: JSON.stringify({ settings: { desktop: { autoUpdate: value } } }) });
 		assert.equal(invalid.status, 400);
 	}
 	assert.equal((await put(f.base, { desktop: { autoUpdate: false } })).settings.desktop.autoUpdate, false);
@@ -483,7 +483,7 @@ test("desktop update API emits only the fixed command and persists autoUpdate", 
 test("service desktop update API is 404 even behind settings authentication", { timeout: 30_000 }, async (t) => {
 	for (const password of [false, true]) {
 		const f = await main(t, false, { password });
-		const response = await fetch(f.base + "/api/desktop/update", { method: "POST", headers: { "content-type": "application/json", connection: "close" }, body: "{}" });
+		const response = await fetch(f.base + "/api/desktop/update", { method: "POST", headers: { "content-type": "application/json", connection: "close", origin: f.base }, body: "{}" });
 		assert.equal(response.status, 404);
 		assert.doesNotMatch(f.output(), /@@desktop /);
 		f.child.kill("SIGTERM");
@@ -494,7 +494,7 @@ test("service desktop update API is 404 even behind settings authentication", { 
 test("desktop update API requires the same authentication and forwarded-request permissions as settings", { timeout: 30_000 }, async (t) => {
 	for (const password of [true, false]) {
 		const f = await main(t, true, { password });
-		const headers = { "content-type": "application/json", connection: "close", ...(!password ? { "x-forwarded-for": "192.0.2.1" } : {}) };
+		const headers = { "content-type": "application/json", connection: "close", origin: f.base, ...(!password ? { "x-forwarded-for": "192.0.2.1" } : {}) };
 		const update = await fetch(f.base + "/api/desktop/update", { method: "POST", headers, body: "{}" });
 		const settings = await fetch(f.base + "/api/settings", { method: "PUT", headers, body: '{"settings":{}}' });
 		assert.equal(update.status, password ? 401 : 403);

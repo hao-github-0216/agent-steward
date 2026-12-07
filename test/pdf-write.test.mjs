@@ -240,7 +240,7 @@ test("PUT /api/code/:id/pdf:串流存檔、409 JSON disk.hash、force 與 403", 
 		const close = startServer(store, {}, {});
 		await new Promise((done) => setImmediate(done));
 		const put = async (params, content = '%PDF-1.7\\nnew annotation') => {
-			const response = await fetch('http://127.0.0.1:' + port + '/api/code/' + project.id + '/pdf?' + new URLSearchParams(params), { method: 'PUT', body: content, headers: { connection: 'close' }, signal: AbortSignal.timeout(5000) });
+			const response = await fetch('http://127.0.0.1:' + port + '/api/code/' + project.id + '/pdf?' + new URLSearchParams(params), { method: 'PUT', body: content, headers: { connection: 'close', 'x-steward-local': readFileSync(join(process.env.STEWARD_DATA_DIR, 'local-token'), 'utf8').trim() }, signal: AbortSignal.timeout(5000) });
 			return { status: response.status, data: await response.json() };
 		};
 		try {

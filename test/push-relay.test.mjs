@@ -286,7 +286,7 @@ test("status/register/test 路由使用新格式，保留舊 configured 並隱�
 		await new Promise((done) => setImmediate(done));
 		const request = async (path, body) => {
 			const response = await fetch("http://127.0.0.1:" + apiPort + "/api/push/" + path, {
-				method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json", connection: "close" },
+				method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json", connection: "close", "x-steward-local": readFileSync(join(dataDir, "local-token"), "utf8").trim() },
 				...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(10_000),
 			});
 			return { status: response.status, body: await response.json() };

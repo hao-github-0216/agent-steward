@@ -1,6 +1,9 @@
 // 極簡 MCP stdio server(JSON-RPC 2.0,一行一則),把管家的 brief / ask / report 包成工具。
 // 不依賴 MCP SDK:所有 agent 都能用同一支 `steward mcp`。
 import { createInterface } from "node:readline";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 const TOOLS = [
 	{
@@ -29,7 +32,9 @@ export async function runMcp(base) {
 	const cwd0 = process.env.PWD ?? process.cwd();
 	const agent = process.env.STEWARD_AGENT ?? "mcp";
 	const call = async (path, init) => {
-		const res = await fetch(base + path, { ...init, headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(300_000) });
+		const headers = { "content-type": "application/json", ...init?.headers };
+		try { headers["X-Steward-Local"] = readFileSync(join(process.env.STEWARD_DATA_DIR ?? join(homedir(), ".agent-steward"), "local-token"), "utf8").trim(); } catch { /* 舊版管家還沒有權杖 */ }
+		const res = await fetch(base + path, { ...init, headers, signal: AbortSignal.timeout(300_000) });
 		const text = await res.text();
 		if (!res.ok) throw new Error(text.slice(0, 300));
 		return text;

@@ -92,7 +92,7 @@ impl Paths {
     }
 
     pub fn url(&self, fragment: &str) -> String {
-        format!("http://127.0.0.1:{}/{}", self.port, fragment)
+        format!("http://localhost:{}/{}", self.port, fragment)
     }
 
     pub fn command(&self, executable: &Path, token: &str) -> Command {

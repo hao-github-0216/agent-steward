@@ -2,6 +2,9 @@
 // 以隱藏訊息放進 context(和 memory-auto 同一種注入方式)。管家沒開或沒有紀錄就略過。
 // 由 ~/agent-steward/integrations/install.sh 以 symlink 安裝;改動後在 pi 裡 /reload 生效。
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 const BASE = process.env.STEWARD_URL ?? `http://127.0.0.1:${process.env.STEWARD_PORT ?? 8791}`;
 
@@ -28,7 +31,9 @@ export default function (pi: ExtensionAPI) {
 		done = true; // 每個 session 只注入一次
 		try {
 			const cwd = ctx.cwd ?? process.cwd();
-			const res = await fetch(`${BASE}/api/brief?format=json&cwd=${encodeURIComponent(cwd)}`, { signal: AbortSignal.timeout(1500) });
+			const headers: Record<string, string> = {};
+			try { headers["X-Steward-Local"] = readFileSync(join(process.env.STEWARD_DATA_DIR ?? join(homedir(), ".agent-steward"), "local-token"), "utf8").trim(); } catch { /* 舊版管家還沒有權杖 */ }
+			const res = await fetch(`${BASE}/api/brief?format=json&cwd=${encodeURIComponent(cwd)}`, { headers, signal: AbortSignal.timeout(1500) });
 			if (!res.ok) return;
 			const data = (await res.json()) as { project: { kind: string; state?: { updatedAt?: string } }; text: string };
 			if (data.project.kind !== "project" || !data.project.state?.updatedAt) return;

@@ -4,7 +4,7 @@ import { pathInside, SERVICE, serviceHint } from "./platform.ts";
 import { connect as netConnect } from "node:net";
 import type { Duplex } from "node:stream";
 import { appendFileSync, closeSync, mkdirSync, openSync, statSync as fileStat } from "node:fs";
-import { authorize, authorizeTerminal, hasPassword, isPureLocal, login, logout, setPassword } from "./terminal-auth.ts";
+import { authorize, authorizeTerminal, hasDesktopToken, hasLocalToken, hasPassword, hasSetupCode, isPureLocal, lock, login, logout, setPassword, unlock } from "./terminal-auth.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { networkInterfaces } from "node:os";
 import { getCurrent, getSession, putCurrent, putSession } from "./code-session.ts";
@@ -25,7 +25,7 @@ import { handleDav, officeEditing, officeLink, officeRestore, officeVersionFile,
 import { check as checkPython, installKernel, pyId, kernelInfo, pythonEnvs, sendKernel, startKernel, stopKernelFor, subscribe as subscribeKernel } from "./notebook.ts";
 import { CLI_KINDS, detectCliProviders, isCliKind } from "./agent-cli.ts";
 import { chatUsesCli, compatInfo, fillEmptyRouting, missingCoreRoutes, imageRoute, LOGIN_PROVIDERS, signedIn, testModelFor, hasFallback, modelIds, modelLabel, NoModelError, parseRef, routeFor, syncProviders } from "./models.ts";
-import { publicProjectView } from "./privacy.ts";
+import { mentionsPrivate, publicProjectView } from "./privacy.ts";
 import { embedTexts } from "./recall.ts";
 import { BUILTINS, detectPiProviders, type ProviderConfig } from "./settings.ts";
 import { appendChat, updateChat, clearChat, getSuggestions, putSuggestions, readChat, recentChat, markShared, unseenImageTurns, type ChatQuote } from "./chat-log.ts";
@@ -144,7 +144,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 		const part = all.filter((x) => x.name.toLowerCase().includes(n) || n.includes(x.name.toLowerCase()));
 		return part.length === 1 ? { p: part[0], hints: [] } : { hints: (part.length ? part : all).map((x) => x.name).slice(0, 20) };
 	};
-	const PRIVATE_NOTE = (p: Project) => tr("「{name}」是隱私專案,內容不對其他專案開放。請到那個專案的資料夾裡問。", { name: p.name });
+	const PRIVATE_NOTE = (p: { name?: string; private?: boolean }) => tr("「{name}」是隱私專案,內容不對其他專案開放。請到那個專案的資料夾裡問。", { name: p.name ?? tr("隱私路徑") });
 	/**
 	 * 派工:卡片寫好之後專案又有新進度(舊卡)→ 先在 pi durable 的專案長期對話請管家依最新狀態改寫(revise_card),
 	 * 再派工並開始監看。卡片上的 refreshing 標記讓管家重啟後可以接著做。
@@ -482,6 +482,46 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 		}
 	};
 
+	const warnedPaths = new Set<string>();
+	const warnOnce = (path: string): true => {
+		if (!warnedPaths.has(path)) {
+			warnedPaths.add(path);
+			console.warn(`[auth] ${path}: ${tr("本機請求沒帶權杖,下一版會擋")}`);
+		}
+		return true;
+	};
+
+	const lanIps = () => Object.values(networkInterfaces()).flat().filter((n) => n && n.family === "IPv4" && !n.internal && !n.address.startsWith("100.")).map((n) => n!.address);
+	const hostname = (host: string) => host.toLowerCase().replace(/^\[|\]$/g, "");
+	const requestError = (req: IncomingMessage, websocket = false): { status: 403 | 421; error: string } | undefined => {
+		const s = settings();
+		const originHosts = new Set(["127.0.0.1", "localhost", ...s.server.hosts.map(hostname), ...(s.access.lan.enabled ? lanIps() : [])]);
+		const hosts = new Set(["::1", ...originHosts]);
+		const origins = new Set<string>();
+		for (const host of originHosts) {
+			try { origins.add(new URL(`http://${host.includes(":") ? `[${host}]` : host}:${PORT}`).origin); } catch { /* 忽略無效的監聽位址 */ }
+		}
+		try {
+			const url = new URL(publicUrl());
+			hosts.add(hostname(url.hostname));
+			origins.add(url.origin);
+		} catch { /* 沒有有效的對外網址 */ }
+		const host = header(req, "host") ?? "";
+		try {
+			if (!host || /[\s/\\?#@]/.test(host) || !hosts.has(hostname(new URL(`http://${host}`).hostname))) return { status: 421, error: tr("不允許這個主機名稱") };
+		} catch { return { status: 421, error: tr("不允許這個主機名稱") }; }
+		const origin = header(req, "origin");
+		if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method ?? "") || (websocket && origin !== undefined)) {
+			if (origin !== undefined) {
+				if (!origins.has(origin)) return { status: 403, error: tr("不允許跨站請求") };
+			} else {
+				// 沒有 Origin:瀏覽器跨站送出時一定會帶 Origin,所以這裡是原生 App 或 CLI;只擋標明跨站的請求,登入與解鎖照常檢查
+				const site = header(req, "sec-fetch-site");
+				if (site && site !== "same-origin" && site !== "none" && !hasLocalToken(req) && !hasDesktopToken(req)) return { status: 403, error: tr("不允許跨站請求") };
+			}
+		}
+	};
+
 	const handler = async (req: IncomingMessage, res: ServerResponse) => {
 		// 解析不了的網址(例如掃描工具送的 //host%2f..)直接回 400,不讓整個服務當掉
 		let url: URL;
@@ -497,11 +537,13 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				if (!pluginEnabled("office")) { res.writeHead(403, { "content-type": "text/plain; charset=utf-8" }); res.end(tr("Office 編輯外掛沒有開啟")); return; }
 				if (await handleDav(req, res, store)) return;
 			}
+			const invalid = requestError(req);
+			if (invalid) return send(res, invalid.status, { error: invalid.error });
 			// ---------- 登入 ----------
 			if (path.startsWith("/api/auth/")) {
 				if (req.method === "GET" && path === "/api/auth/status") {
 					const a = await authorize(req);
-					return send(res, 200, { authed: a.ok, how: a.ok ? a.how : undefined, user: a.ok ? a.user : undefined, hasPassword: hasPassword(), local: isPureLocal(req), reason: a.ok ? undefined : a.reason });
+					return send(res, 200, { authed: a.ok, unlocked: a.ok && a.unlocked, how: a.ok ? a.how : undefined, user: a.ok ? a.user : undefined, hasPassword: hasPassword(), local: isPureLocal(req), reason: a.ok ? undefined : a.reason });
 				}
 				if (req.method === "POST" && path === "/api/auth/login") {
 					const r = login(req, String((await body(req)).password ?? ""));
@@ -513,10 +555,18 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 					res.writeHead(200, { "content-type": "application/json; charset=utf-8", "set-cookie": logout(req), "cache-control": "no-store" });
 					return res.end(JSON.stringify({ ok: true }));
 				}
+				if (req.method === "POST" && (path === "/api/auth/unlock" || path === "/api/auth/lock")) {
+					const r = path === "/api/auth/unlock" ? unlock(req, String((await body(req)).password ?? "")) : lock(req);
+					return r.ok ? send(res, 200, { ok: true }) : send(res, r.status, { error: r.error, login: r.login });
+				}
 				if (req.method === "POST" && path === "/api/auth/password") {
-					const a = await authorize(req);
-					if (!a.ok) return send(res, a.status, { error: a.reason });
 					const b = await body(req);
+					if (!hasPassword()) {
+						if (!hasLocalToken(req) && !hasSetupCode(String(b.setupCode ?? ""))) return send(res, 403, { error: tr("首次設定密碼需要本機權杖或設定碼") });
+					} else {
+						const a = await authorize(req);
+						if (!a.ok) return send(res, a.status, { error: a.reason, login: a.login });
+					}
 					const r = setPassword(String(b.current ?? ""), String(b.next ?? ""));
 					if (!r.ok) return send(res, 400, { error: r.error });
 					// 改完密碼:這個瀏覽器直接登入
@@ -532,9 +582,10 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 			const LOCAL_INTEGRATION = new Set(["/api/brief", "/api/ask", "/api/report", "/api/projects", "/api/patrol/run"]);
 			// 支線也給本機的 steward 指令用(只限本機直連,和 ask/report 一樣)
 			const localApi = LOCAL_INTEGRATION.has(path) || path === "/api/branch" || path.startsWith("/api/branch/");
-			if (path.startsWith("/api/") && !OPEN.has(path) && !(localApi && isPureLocal(req))) {
-				const a = await authorize(req);
+			if (path.startsWith("/api/") && !OPEN.has(path) && !(localApi && (hasLocalToken(req) || (!settings().access.requireLocalToken && isPureLocal(req) && warnOnce(path))))) {
+				const a = await authorize(req, { active: path !== "/api/events" });
 				if (!a.ok) return send(res, a.status, { error: a.reason, login: a.login });
+				if (!a.unlocked) return send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
 			}
 			// ---------- 程式碼模式(檔案 + git):會讀寫專案,套用和終端機一樣的身分檢查 ----------
 			const mc = path.match(/^\/api\/code\/([^/]+)\/(.+)$/);
@@ -546,6 +597,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 					res.end(JSON.stringify({ error: auth.reason }));
 					return;
 				}
+				if (!auth.unlocked) return send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
 				// 「專案@worktree」= 這次請求看那個 worktree 的檔案(網頁版用;和 ?wt= 一樣)
 				const [pid, wtId] = decodeURIComponent(mc[1]).split("@");
 				const p = store.project(pid);
@@ -562,6 +614,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 					res.end(JSON.stringify({ error: auth.reason }));
 					return;
 				}
+				if (!auth.unlocked) return send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
 				if (req.method === "POST" && path === "/api/desktop/update") {
 					const input = await body(req);
 					if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length) return send(res, 400, { error: tr("App 更新不接受參數") });
@@ -569,8 +622,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 					return send(res, 200, { ok: true });
 				}
 				if (req.method === "GET" && path === "/api/settings") {
-					const lanIps = Object.values(networkInterfaces()).flat().filter((n) => n && n.family === "IPv4" && !n.internal && !n.address.startsWith("100.")).map((n) => n!.address);
-					return send(res, 200, { settings: publicSettings(), platform: process.platform, desktop: process.env.STEWARD_DESKTOP === "1", detected: { tailscale: !!findTailscale(), piPrivacy: existsSync(join(HOME, ".pi", "agent", "privacy-paths.json")), hermes: !!hermesSecret(settings().notify.hermes.route), lanIps, port: PORT } });
+					return send(res, 200, { settings: publicSettings(), platform: process.platform, desktop: process.env.STEWARD_DESKTOP === "1", detected: { tailscale: !!findTailscale(), piPrivacy: existsSync(join(HOME, ".pi", "agent", "privacy-paths.json")), hermes: !!hermesSecret(settings().notify.hermes.route), lanIps: lanIps(), port: PORT } });
 				}
 				if (req.method === "PUT" && path === "/api/settings") {
 					const before = settings();
@@ -823,11 +875,13 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				if (want) {
 					const { p: target, hints } = projectByName(want);
 					const from = url.searchParams.get("cwd") ? resolveProject(store, url.searchParams.get("cwd")!, { remember: false }) : undefined;
-					const text = !target ? tr("找不到「{name}」這個專案。現有的專案:{projects}", { name: want, projects: hints.join(tr("、")) }) : target.private && target.id !== from?.id ? PRIVATE_NOTE(target) : brief(store, target);
+					const privateCwd = !target?.private ? mentionsPrivate(url.searchParams.get("cwd") ?? "", store.projects()) : undefined;
+					const text = !target ? tr("找不到「{name}」這個專案。現有的專案:{projects}", { name: want, projects: hints.join(tr("、")) }) : target.private && target.id !== from?.id ? PRIVATE_NOTE(target) : privateCwd ? PRIVATE_NOTE(privateCwd) : brief(store, target);
 					return url.searchParams.get("format") === "json" ? send(res, 200, { project: publicProjectView(target, from), text }) : send(res, 200, text, "text/plain; charset=utf-8");
 				}
 				const p = projectFrom(url.searchParams, { remember: false }) ?? ensureSpecial(store, MISC_ROOT);
-				const text = brief(store, p);
+				const privateCwd = !p.private ? mentionsPrivate(url.searchParams.get("cwd") ?? "", store.projects()) : undefined;
+				const text = privateCwd ? PRIVATE_NOTE(privateCwd) : brief(store, p);
 				if (url.searchParams.get("format") !== "json") return send(res, 200, text, "text/plain; charset=utf-8");
 				// 這個專案的 herdr space(給 agent 開新分頁用;HERDR_* 環境變數在窗格搬過 space 後會過期)
 				const w = p.kind === "project" ? boundSpace(store, p) : undefined;
@@ -843,6 +897,8 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 					if (!from || from.id !== target.id) {
 						if (target.private) return send(res, 200, { project: target.name, answer: PRIVATE_NOTE(target) });
 						const question = String(b.question ?? "").trim();
+						const mentioned = !from?.private ? mentionsPrivate(question, store.projects()) : undefined;
+						if (mentioned) return send(res, 200, { project: target.name, answer: PRIVATE_NOTE(mentioned) });
 						let answer: string;
 						try { answer = await steward.askAbout(target, question, !!from?.private); }
 						catch (e) { answer = tr("管家沒有回答:{why}", { why: String((e as Error).message ?? e).replace(/^(?:管家沒有回答:|The steward did not answer: )/, "") }); }
@@ -855,6 +911,8 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 					}
 				}
 				const p = projectFrom(b, { remember: false }) ?? ensureSpecial(store, OVERVIEW_ROOT);
+				const mentioned = !p.private ? mentionsPrivate(String(b.question ?? ""), store.projects()) ?? mentionsPrivate(String(b.cwd ?? ""), store.projects()) : undefined;
+				if (mentioned) return send(res, 200, { project: displayProject(p).name, answer: PRIVATE_NOTE(mentioned) });
 				const who = b.agent ? `(提問者:${b.agent})` : "";
 				const answer = await steward.send(p, `【提問】${who}${b.question}`);
 				return send(res, 200, { project: displayProject(p).name, answer });
@@ -1265,6 +1323,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 			if (req.method === "POST" && path === "/api/snap/agent") {
 				const auth = await authorizeTerminal(req);
 				if (!auth.ok) return send(res, auth.status, { error: auth.reason });
+				if (!auth.unlocked) return send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
 				const { pane } = await body(req);
 				if (typeof pane !== "string" || !/^[\w:-]+$/.test(pane)) return send(res, 400, { error: tr("缺少窗格") });
 				const r = herdrCli(["agent", "focus", pane]);
@@ -1275,6 +1334,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 			if (req.method === "POST" && path === "/api/terminal/paste-image") {
 				const auth = await authorizeTerminal(req);
 				if (!auth.ok) return send(res, auth.status, { error: auth.reason });
+				if (!auth.unlocked) return send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
 				try {
 					return send(res, 200, { path: await savePastedImage(req, header(req, "content-type") ?? "") });
 				} catch (e) {
@@ -1430,6 +1490,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 		const h: Record<string, string | string[] | undefined> = { ...req.headers };
 		delete h["x-steward-user"];
 		delete h["x-steward-desktop"];
+		delete h["x-steward-local"];
 		delete h.authorization;
 		h["x-steward-user"] = TTYD_USER_TOKEN;
 		void user;
@@ -1443,6 +1504,8 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 		});
 	};
 	const proxyHttpInner = async (req: IncomingMessage, res: ServerResponse) => {
+		const invalid = requestError(req);
+		if (invalid) return send(res, invalid.status, { error: invalid.error });
 		const auth = await authorizeTerminal(req);
 		if (!auth.ok) {
 			const headers: Record<string, string> = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
@@ -1451,6 +1514,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 			console.error(new Date().toISOString(), "[terminal] 擋下", req.socket.remoteAddress, auth.reason);
 			return;
 		}
+		if (!auth.unlocked) return send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
 		const up = httpRequest({ host: "127.0.0.1", port: TERMINAL_PORT, method: req.method, path: req.url, headers: upstreamHeaders(req, auth.user) }, (r) => {
 			res.writeHead(r.statusCode ?? 502, r.headers);
 			r.pipe(res);
@@ -1466,16 +1530,19 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 	};
 	const proxyUpgradeInner = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
 		if (!req.url?.startsWith("/terminal/")) return socket.destroy();
+		const invalid = requestError(req, true);
+		if (invalid) return socket.end(`HTTP/1.1 ${invalid.status} ${invalid.status === 421 ? "Misdirected Request" : "Forbidden"}\r\nconnection: close\r\n\r\n`);
 		const auth = await authorizeTerminal(req);
 		if (!auth.ok) {
 			socket.end(`HTTP/1.1 ${auth.status} ${auth.status === 401 ? "Unauthorized" : "Forbidden"}\r\nconnection: close\r\n\r\n`);
 			return;
 		}
+		if (!auth.unlocked) return socket.end("HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n");
 		const up = netConnect(TERMINAL_PORT, "127.0.0.1", () => {
 			const lines = [`${req.method} ${req.url} HTTP/1.1`];
 			for (let i = 0; i < req.rawHeaders.length; i += 2) {
 				const name = req.rawHeaders[i].toLowerCase();
-				if (name === "x-steward-user" || name === "x-steward-desktop" || name === "authorization") continue;
+				if (name === "x-steward-user" || name === "x-steward-desktop" || name === "x-steward-local" || name === "authorization") continue;
 				lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
 			}
 			lines.push(`x-steward-user: ${TTYD_USER_TOKEN}`);

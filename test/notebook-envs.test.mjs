@@ -305,7 +305,7 @@ test("nb/start 拒絕清單外 id,add/remove 沿用外掛與登入檢查", { tim
 		await new Promise((done) => setImmediate(done));
 		const base = "http://127.0.0.1:" + port + "/api/code/" + project.id + "/nb/";
 		const post = async (op, body) => {
-			const response = await fetch(base + op, { method: "POST", headers: { "content-type": "application/json", connection: "close" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+			const response = await fetch(base + op, { method: "POST", headers: { "content-type": "application/json", connection: "close", "x-steward-local": readFileSync(join(process.env.STEWARD_DATA_DIR, "local-token"), "utf8").trim() }, body: JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
 			return { status: response.status, data: await response.json() };
 		};
 		try {

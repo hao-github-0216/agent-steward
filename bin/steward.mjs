@@ -30,7 +30,9 @@ function flag(name, fallback) {
 }
 
 async function api(path, init = {}, timeoutMs = 300_000) {
-	const res = await fetch(BASE + path, { ...init, signal: AbortSignal.timeout(timeoutMs), headers: { "content-type": "application/json" } });
+	const headers = { "content-type": "application/json", ...init.headers };
+	try { headers["X-Steward-Local"] = readFileSync(join(process.env.STEWARD_DATA_DIR ?? join(homedir(), ".agent-steward"), "local-token"), "utf8").trim(); } catch { /* 舊版管家還沒有權杖 */ }
+	const res = await fetch(BASE + path, { ...init, signal: AbortSignal.timeout(timeoutMs), headers });
 	const text = await res.text();
 	if (!res.ok) throw new Error(`${res.status} ${text.slice(0, 300)}`);
 	return text;
