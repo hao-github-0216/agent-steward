@@ -52,7 +52,7 @@ export function isPureLocal(req: IncomingMessage): boolean {
 	return fromLoopback(req) && !header(req, "tailscale-user-login") && !header(req, "x-forwarded-for");
 }
 
-function writePrivate(file: string, text: string): void {
+export function writePrivate(file: string, text: string): void {
 	mkdirSync(DATA_DIR, { recursive: true });
 	const tmp = `${file}.tmp`;
 	writeFileSync(tmp, text, { mode: 0o600 });
@@ -91,6 +91,10 @@ if (!hasPassword()) {
 }
 export function hasSetupCode(code: string): boolean {
 	return !!setupCode && sameToken(code, setupCode);
+}
+/** 尚未設定密碼時回傳首次設定碼,給本機網頁自動帶入;其他情況回 undefined。 */
+export function currentSetupCode(): string | undefined {
+	return hasPassword() ? undefined : setupCode;
 }
 function hashPassword(pw: string): string {
 	const salt = randomBytes(16);
@@ -231,14 +235,59 @@ function verifyPassword(req: IncomingMessage, password: string): AuthFailure | u
 export function login(req: IncomingMessage, password: string): { ok: true; cookie: string } | AuthFailure {
 	const denied = verifyPassword(req, password);
 	if (denied) return denied;
+	const token = createSession(req, "password");
+	return { ok: true, cookie: sessionCookie(req, token) };
+}
+function createSession(req: IncomingMessage, how: Session["how"]): string {
 	const token = randomBytes(32).toString("hex");
 	const now = Date.now();
 	const who = clientKey(req);
 	const device = fromLoopback(req) ? header(req, "tailscale-user-login") ?? who : who;
-	sessions.set(sessionId(token), { who, how: "password", device, ua: header(req, "user-agent") ?? "", createdAt: now, lastUsedAt: now, until: now + SESSION_MS, unlockedUntil: now + UNLOCK_MS });
+	sessions.set(sessionId(token), { who, how, device, ua: header(req, "user-agent") ?? "", createdAt: now, lastUsedAt: now, until: now + SESSION_MS, unlockedUntil: now + UNLOCK_MS });
 	saveSessions();
+	return token;
+}
+function sessionCookie(req: IncomingMessage, token: string): string {
 	const secure = fromLoopback(req) && (header(req, "x-forwarded-proto") === "https" || !!header(req, "tailscale-user-login"));
-	return { ok: true, cookie: `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MS / 1000}${secure ? "; Secure" : ""}` };
+	return `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MS / 1000}${secure ? "; Secure" : ""}`;
+}
+/** passkey 或裝置驗證成功後,直接建立已解鎖的 session。 */
+export function issueSession(req: IncomingMessage, how: "passkey" | "device"): { ok: true; cookie: string } {
+	return { ok: true, cookie: sessionCookie(req, createSession(req, how)) };
+}
+/** passkey 驗證成功後,把現有 session 解鎖(不重新檢查密碼)。 */
+export function unlockSession(req: IncomingMessage): { ok: true } | AuthFailure {
+	const s = sessionFor(req);
+	if (!s) return { ok: false, status: 401, error: tr("請先登入"), login: true };
+	s.value.unlockedUntil = Date.now() + UNLOCK_MS;
+	saveSessions();
+	return { ok: true };
+}
+/** 目前所有有效 session;id 只暴露前 16 個 hex,供逐一登出用。 */
+export function listSessions(req: IncomingMessage) {
+	const token = cookieToken(req);
+	const currentId = token ? sessionId(token) : "";
+	const now = Date.now();
+	return [...sessions.entries()]
+		.filter(([, s]) => !expired(s, now))
+		.map(([id, s]) => ({ id: id.slice(0, 16), how: s.how, device: s.device, ua: s.ua, createdAt: new Date(s.createdAt).toISOString(), lastUsedAt: new Date(s.lastUsedAt).toISOString(), current: id === currentId }))
+		.sort((a, b) => Date.parse(b.lastUsedAt) - Date.parse(a.lastUsedAt));
+}
+/** 用 session id 前綴登出(對應 listSessions 暴露的短 id)。 */
+export function revokeSession(shortId: string): { ok: true; revoked: number } {
+	const hits = [...sessions.keys()].filter((id) => /^[a-f0-9]{16}$/.test(shortId) && id.slice(0, 16) === shortId);
+	for (const id of hits) sessions.delete(id);
+	if (hits.length) saveSessions();
+	return { ok: true, revoked: hits.length };
+}
+/** 登出除目前瀏覽器以外的所有裝置。 */
+export function revokeOthers(req: IncomingMessage): { ok: true; revoked: number } {
+	const token = cookieToken(req);
+	const keep = token ? sessionId(token) : "";
+	let revoked = 0;
+	for (const id of [...sessions.keys()]) if (id !== keep) { sessions.delete(id); revoked++; }
+	if (revoked) saveSessions();
+	return { ok: true, revoked };
 }
 export function logout(req: IncomingMessage): string {
 	const t = cookieToken(req);
@@ -281,3 +330,5 @@ export async function authorize(req: IncomingMessage, opts: { active?: boolean }
 }
 /** 終端機與程式碼頁沿用同一套登入檢查。 */
 export const authorizeTerminal = authorize;
+// passkey 登入與密碼共用同一套失敗限制:驗證前先查、驗證失敗就記一次。
+export { passwordAllowed as authAllowed, recordFailure as recordAuthFailure };

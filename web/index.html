@@ -28,7 +28,7 @@ body > header h1 { font-size: 16px; margin: 0; }
 .gear:hover { background: var(--chip); color: var(--ink); }
 @media (max-width: 800px) { .gear { margin-left: auto; } }
 /* ---------- 登入畫面 ---------- */
-.loginwrap { position: fixed; inset: 0; z-index: 200; background: var(--bg); display: grid; place-items: center; padding: 16px; }
+.loginwrap { position: fixed; inset: 0; z-index: 2147483647; overflow: auto; background: var(--bg); display: grid; place-items: center; padding: 16px; }
 .loginbox { width: min(360px, 100%); display: flex; flex-direction: column; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px; box-shadow: 0 12px 40px rgba(0,0,0,.15); }
 .loginbox h2 { margin: 0; font-size: 18px; }
 .loginbox input { font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
@@ -1016,35 +1016,161 @@ try {
 </div>
 <script src="/web/chatmd.js"></script>
 <script>
-// ---------- 登入:/api 回 401/403 時顯示登入畫面 ----------
+// ---------- 活動、登入與鎖定 ----------
+const ACTIVE_WINDOW_MS = 60_000;
+const FRONTEND_IDLE_MS = 15 * 60_000;
+let lastActivityAt = Date.now();
+let idleTimer = null;
+let loginShown = false;
+let loginMode = null;
+let loginBackground = [];
+let loginObserver = null;
+let resumeAuthBoot = null;
+const appMode = () => document.documentElement.classList.contains("inapp");
+function resetIdleTimer() {
+	clearTimeout(idleTimer);
+	if (appMode() || loginShown) return;
+	idleTimer = setTimeout(() => {
+		if (Date.now() - lastActivityAt < FRONTEND_IDLE_MS) return resetIdleTimer();
+		// 先遮住內容,不讓慢速或失敗的鎖定請求留下可操作的畫面。
+		showLogin({ locked: true });
+		fetch("/api/auth/lock", { method: "POST" }).catch(() => {});
+	}, Math.max(0, FRONTEND_IDLE_MS - (Date.now() - lastActivityAt)));
+}
+function recordActivity() { lastActivityAt = Date.now(); resetIdleTimer(); }
+function watchActivity(target) {
+	for (const type of ["keydown", "pointerdown", "wheel", "touchstart"]) target.addEventListener(type, recordActivity, { capture: true, passive: true });
+}
+watchActivity(document);
+const activityFrame = document.getElementById("term");
+function watchTerminalActivity() {
+	try {
+		const win = activityFrame.contentWindow;
+		if (win.location.origin === location.origin) watchActivity(win);
+	} catch {} // 跨來源的 iframe 不可存取。
+}
+activityFrame?.addEventListener("load", watchTerminalActivity);
+if (activityFrame) watchTerminalActivity();
+resetIdleTimer();
 {
 	const realFetch = window.fetch.bind(window);
 	window.fetch = async (input, init) => {
+		const raw = typeof input === "string" || input instanceof URL ? String(input) : input?.url ?? "";
+		let apiPath = "";
+		try { const url = new URL(raw, location.href); if (url.origin === location.origin && url.pathname.startsWith("/api/")) apiPath = url.pathname; } catch {}
+		if (apiPath && Date.now() - lastActivityAt < ACTIVE_WINDOW_MS) {
+			const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+			if (!headers.has("X-Steward-Active")) headers.set("X-Steward-Active", "1");
+			init = { ...init, headers };
+		}
 		const r = await realFetch(input, init);
-		const u = typeof input === "string" ? input : input?.url ?? "";
-		if ((r.status === 401 || r.status === 403) && /^\/api\//.test(u) && !u.startsWith("/api/auth/")) {
+		if ((r.status === 401 || r.status === 403) && apiPath && !apiPath.startsWith("/api/auth/")) {
 			r.clone().json().then((d) => { if (d && ("login" in d || d.locked === true)) showLogin(d); }).catch(() => {});
 		}
 		return r;
 	};
 }
-let loginShown = false;
+setInterval(() => {
+	if (Date.now() - lastActivityAt < ACTIVE_WINDOW_MS) fetch("/api/auth/status", { headers: { "X-Steward-Active": "1" } }).catch(() => {});
+}, ACTIVE_WINDOW_MS);
+function b64uEncode(value) {
+	const bytes = ArrayBuffer.isView(value) ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array(value);
+	let binary = "";
+	for (const byte of bytes) binary += String.fromCharCode(byte);
+	return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function b64uDecode(value) {
+	const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+	return Uint8Array.from(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")), (c) => c.charCodeAt(0));
+}
+async function authRequest(url, data, method = "POST") {
+	let r;
+	try { r = await fetch(url, { method, ...(data === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(data) }) }); }
+	catch { throw new Error(tr("連不上管家")); }
+	let result;
+	try { result = await r.json(); } catch { result = {}; }
+	if (!r.ok || result.error) throw new Error(result.error || tr("設定失敗"));
+	return result;
+}
+async function initAuthLock() {
+	if (appMode()) return;
+	try {
+		const status = await authRequest("/api/auth/status", undefined, "GET");
+		if (!status.authed) return;
+		let marked = false;
+		try { marked = sessionStorage.getItem("steward.unlocked") === "1"; } catch {}
+		if (!marked) await fetch("/api/auth/lock", { method: "POST" }).catch(() => {});
+		if (!marked || status.unlocked === false) {
+			// 看板與網址指定的模式等解鎖後才初始化,避免用鎖定回應取代看板資料。
+			await new Promise((resolve) => { resumeAuthBoot = resolve; showLogin({ locked: true }); });
+		}
+	} catch {}
+}
 function showLogin(d = {}) {
-	if (loginShown) return;
-	loginShown = true;
+	const locked = d.locked === true;
+	if (locked && appMode() && toApp({ type: "locked" })) return;
+	const mode = locked ? "locked" : "login";
+	if (loginShown && loginMode === mode) return;
+	if (!loginShown) loginBackground = [...document.body.children].filter((el) => !el.inert);
+	loginObserver?.disconnect();
+	document.querySelector(".loginwrap")?.remove();
+	loginShown = true; loginMode = mode;
+	clearTimeout(idleTimer);
+	try { sessionStorage.removeItem("steward.unlocked"); } catch {}
 	const w = document.createElement("div");
 	w.className = "loginwrap";
-	w.innerHTML = d.login === false
-		? `<div class="loginbox"><h2>${tr("專案管家")}</h2><p>${(d.error || tr("還沒設定管理密碼")).replace(/[&<>]/g, "")}</p></div>`
-		: `<form class="loginbox"><h2>${tr("專案管家")}</h2><p class="hint">${tr("請輸入管理密碼")}</p><input type="password" name="pw" autocomplete="current-password" autofocus placeholder="${esc(tr("管理密碼"))}"><button class="primary" type="submit">${tr("登入")}</button><div class="loginerr"></div></form>`;
+	w.innerHTML = !locked && d.login === false
+		? `<div class="loginbox" role="dialog" aria-modal="true"><h2>${tr("專案管家")}</h2><p>${esc(d.error || tr("還沒設定管理密碼"))}</p></div>`
+		: `<form class="loginbox" role="dialog" aria-modal="true" aria-label="${esc(locked ? tr("已鎖定") : tr("登入"))}"><h2>${locked ? tr("已鎖定") : tr("登入")}</h2><p class="hint">${locked ? tr("已經登入,解鎖後繼續使用") : tr("請輸入管理密碼")}</p><button class="primary" type="button" data-touch hidden>${locked ? tr("用 Touch ID 解鎖") : tr("用 Touch ID 登入")}</button><input type="password" name="pw" autocomplete="current-password" placeholder="${esc(tr("管理密碼"))}" aria-label="${esc(tr("管理密碼"))}"><button type="submit">${locked ? tr("解鎖") : tr("登入")}</button><div class="loginerr" role="alert"></div></form>`;
+	// inert 同時阻擋鍵盤、滑鼠與 iframe 焦點,保留原本就停用的元素。
+	loginBackground.forEach((el) => { el.inert = true; });
 	document.body.appendChild(w);
-	w.querySelector("form")?.addEventListener("submit", async (e) => {
-		e.preventDefault();
-		const pw = w.querySelector("input").value;
-		const r = await fetch("/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: pw }) }).then((x) => x.json()).catch(() => ({ error: tr("連不上管家") }));
-		if (r.ok) location.reload();
-		else w.querySelector(".loginerr").textContent = r.error || tr("登入失敗");
+	loginObserver = new MutationObserver(() => {
+		for (const el of document.body.children) {
+			if (el !== w && !el.inert) { loginBackground.push(el); el.inert = true; }
+		}
 	});
+	loginObserver.observe(document.body, { childList: true });
+	const finish = () => {
+		if (!w.isConnected) return;
+		try { sessionStorage.setItem("steward.unlocked", "1"); } catch {}
+		loginObserver.disconnect();
+		w.remove(); loginBackground.forEach((el) => { el.inert = false; });
+		loginBackground = [];
+		loginShown = false; loginMode = null; recordActivity();
+		if (mode === "login") { location.reload(); return; }
+		const term = document.getElementById("term");
+		if (term?.getAttribute("src")) term.src = term.src;
+		if (resumeAuthBoot) { const resume = resumeAuthBoot; resumeAuthBoot = null; resume(); }
+		else load();
+	};
+	let busy = false;
+	const run = async (action, fallback) => {
+		if (busy) return;
+		busy = true;
+		w.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+		w.querySelector(".loginerr").textContent = "";
+		try { await action(); finish(); }
+		catch (err) { w.querySelector(".loginerr").textContent = fallback || err.message || tr("登入失敗"); }
+		finally { busy = false; w.querySelectorAll("button").forEach((b) => { b.disabled = false; }); }
+	};
+	w.querySelector("form")?.addEventListener("submit", (e) => {
+		e.preventDefault();
+		run(() => authRequest(locked ? "/api/auth/unlock" : "/api/auth/login", { password: w.querySelector("input").value }));
+	});
+	const touch = w.querySelector("[data-touch]");
+	if (touch) {
+		authRequest("/api/auth/status", undefined, "GET").then((status) => {
+			touch.hidden = !(status.webauthn && status.hasPasskey && window.PublicKeyCredential);
+		}).catch(() => {});
+		touch.onclick = () => run(async () => {
+			const options = await authRequest("/api/auth/webauthn/login/options", {});
+			const cred = await navigator.credentials.get({ publicKey: { challenge: b64uDecode(options.challenge), timeout: options.timeout, rpId: options.rpId, userVerification: "required", allowCredentials: (options.allowCredentials || []).map((c) => ({ ...c, id: b64uDecode(c.id) })) } });
+			const resp = cred.response;
+			await authRequest("/api/auth/webauthn/login", { id: b64uEncode(cred.rawId), clientDataJSON: b64uEncode(resp.clientDataJSON), authenticatorData: b64uEncode(resp.authenticatorData), signature: b64uEncode(resp.signature) });
+		}, tr("Touch ID 驗證失敗,請改用密碼"));
+	}
+	w.querySelector("input")?.focus();
 }
 // 從 Tailscale 的 http 網址打開時,轉到設定的 https 網址(瀏覽器只在安全來源開放剪貼簿 API)
 const PUBLIC_URL = "__STEWARD_PUBLIC_URL__";
@@ -2148,6 +2274,76 @@ function renderSettings() {
 	const steps = WIZ.filter(([k]) => k !== "desktop" || setState.desktop);
 	const zhLabel = "繁體中文"; // i18n-ok: 語言選單在兩種語言下都保留語言自稱
 	const m = $("setModal");
+	// ---- 存取頁:Touch ID/passkey 與已登入裝置(只在設定→存取 用,收在 renderSettings 裡方便測試單體載入) ----
+	function passkeyDeviceName() {
+		const ua = typeof navigator === "undefined" ? "" : navigator.userAgent;
+		const device = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "Mac" : "Linux";
+		const browser = /Edg(?:e|A|iOS)?\//.test(ua) ? "Edge" : /Firefox|FxiOS/.test(ua) ? "Firefox" : /Chrome|CriOS/.test(ua) ? "Chrome" : "Safari";
+		return `${device} · ${browser}`;
+	}
+	function accessAuthPane() {
+		return `<h4>${tr("Touch ID / passkey")}</h4>
+			${setState.auth?.webauthn === false ? `<div class="hint">${tr("這個網址不能用 Touch ID,只能用密碼。請用 localhost 或 Tailscale 網址打開。")}</div>` : `<div class="row"><label class="field">${tr("名稱")}<input type="text" id="passkeyName" value="${esc(passkeyDeviceName())}"></label><button class="small" id="passkeyAdd" ${window.PublicKeyCredential ? "" : "disabled"}>${tr("新增 Touch ID / passkey")}</button></div>`}
+			<div id="credentialList" class="hint">${tr("讀取中…")}</div>
+			<h4>${tr("已登入的裝置")}</h4>
+			<div id="sessionList" class="hint">${tr("讀取中…")}</div>
+			<button class="small" id="revokeOtherSessions">${tr("登出其他所有裝置")}</button>`;
+	}
+	async function loadAccessCredentials() {
+		const box = $("credentialList");
+		if (!box) return;
+		try {
+			const { credentials } = await authRequest("/api/auth/credentials", undefined, "GET");
+			if ($("credentialList") !== box) return;
+			box.innerHTML = credentials.map((c) => `<div class="pending"><b>${esc(c.name)}</b><span>${esc(c.rpId)}</span><span>${tr("建立時間:{time}", { time: esc(c.createdAt ? new Date(c.createdAt).toLocaleString() : "") })}</span><span>${tr("最後使用:{time}", { time: esc(c.lastUsedAt ? ago(c.lastUsedAt) : tr("尚無紀錄")) })}</span><button class="small" data-credential-delete="${esc(c.id)}">${tr("刪除")}</button></div>`).join("") || tr("尚無紀錄");
+			box.querySelectorAll("[data-credential-delete]").forEach((b) => { b.onclick = async () => {
+				b.disabled = true;
+				try { await authRequest(`/api/auth/credentials/${encodeURIComponent(b.dataset.credentialDelete)}`, undefined, "DELETE"); await loadAccessCredentials(); }
+				catch (err) { toast(err.message || tr("設定失敗")); b.disabled = false; }
+			}; });
+		} catch (err) { if ($("credentialList") === box) box.textContent = err.message || tr("連不上管家"); }
+	}
+	async function loadAccessSessions() {
+		const box = $("sessionList");
+		if (!box) return;
+		try {
+			const { sessions } = await authRequest("/api/auth/sessions", undefined, "GET");
+			if ($("sessionList") !== box) return;
+			const how = { password: tr("密碼"), passkey: "Touch ID", device: tr("裝置") };
+			box.innerHTML = sessions.map((s) => `<div class="pending"><b>${esc(how[s.how] || s.how)}${s.current ? ` · ${tr("這個瀏覽器")}` : ""}</b><span>${esc(s.device)}</span><span title="${esc(s.ua)}">${esc(String(s.ua || "").slice(0, 100))}</span><span>${tr("最後使用:{time}", { time: esc(ago(s.lastUsedAt)) })}</span><button class="small" data-session-delete="${esc(s.id)}">${tr("登出")}</button></div>`).join("") || tr("尚無紀錄");
+			box.querySelectorAll("[data-session-delete]").forEach((b) => { b.onclick = async () => {
+				b.disabled = true;
+				try {
+					await authRequest(`/api/auth/sessions/${encodeURIComponent(b.dataset.sessionDelete)}`, undefined, "DELETE");
+					if (sessions.find((s) => s.id === b.dataset.sessionDelete)?.current) { try { sessionStorage.removeItem("steward.unlocked"); } catch {} location.reload(); }
+					else await loadAccessSessions();
+				} catch (err) { toast(err.message || tr("設定失敗")); b.disabled = false; }
+			}; });
+		} catch (err) { if ($("sessionList") === box) box.textContent = err.message || tr("連不上管家"); }
+	}
+	function bindAccessAuth() {
+		loadAccessCredentials(); loadAccessSessions();
+		$("passkeyAdd")?.addEventListener("click", async (e) => {
+			const button = e.currentTarget;
+			const name = $("passkeyName").value.trim() || passkeyDeviceName();
+			button.disabled = true;
+			try {
+				const options = await authRequest("/api/auth/webauthn/register/options", {});
+				const publicKey = { ...options, challenge: b64uDecode(options.challenge), user: { ...options.user, id: b64uDecode(options.user.id) }, ...(options.excludeCredentials ? { excludeCredentials: options.excludeCredentials.map((c) => ({ ...c, id: b64uDecode(c.id) })) } : {}) };
+				const cred = await navigator.credentials.create({ publicKey });
+				await authRequest("/api/auth/webauthn/register", { name, clientDataJSON: b64uEncode(cred.response.clientDataJSON), attestationObject: b64uEncode(cred.response.attestationObject) });
+				if (setState) setState.auth = await authRequest("/api/auth/status", undefined, "GET");
+				await loadAccessCredentials();
+			} catch { toast(tr("Touch ID 設定失敗,請再試一次")); }
+			finally { button.disabled = false; }
+		});
+		$("revokeOtherSessions")?.addEventListener("click", async (e) => {
+			const button = e.currentTarget; button.disabled = true;
+			try { await authRequest("/api/auth/sessions/revoke-others", {}); await loadAccessSessions(); }
+			catch (err) { toast(err.message || tr("設定失敗")); }
+			finally { button.disabled = false; }
+		});
+	}
 	const pane = {
 		general: `
 			<label class="field">${tr("管家怎麼稱呼你")}<input type="text" data-k="user.name" value="${esc(s.user.name)}" placeholder="${esc(tr("例如:小明(空白就叫「使用者」)"))}"></label>
@@ -2176,7 +2372,9 @@ function renderSettings() {
 				<label class="field">${tr("新密碼(至少 8 個字)")}<input type="password" id="pwNew" autocomplete="new-password"></label>
 				<label class="field">${tr("再輸入一次")}<input type="password" id="pwNew2" autocomplete="new-password"></label>
 			</div>
+			${!setState.auth?.hasPassword && !setState.auth?.setupCode ? `<label class="field">${tr("設定碼")}<input type="text" id="pwSetupCode" autocomplete="off"></label><div class="hint">${tr("在管家這台電腦的 ~/.agent-steward/setup-code,或管家啟動紀錄裡")}</div>` : ""}
 			<div><button class="small" id="pwSet">${setState.auth?.hasPassword ? tr("修改密碼") : tr("設定密碼")}</button>${setState.auth?.how === "password" ? ` <button class="small" id="logoutBtn">${tr("登出這個瀏覽器")}</button>` : ""}</div>
+			${accessAuthPane()}
 			<h4>${tr("Tailscale 遠端存取")}</h4>
 			<div class="hint">${detected.tailscale ? tr("從任何地方經 Tailscale 連進來,有 https 網址(手機複製貼上才能用)。經 Tailscale 連進來也要用管理密碼登入。") : tr("這台電腦沒有偵測到 Tailscale。裝好並登入 Tailscale 後,這裡就能開啟。")}</div>
 			<label><input type="checkbox" id="tsToggle" ${s.access.tailscale.enabled ? "checked" : ""} ${detected.tailscale ? "" : "disabled"}> ${tr("開啟 Tailscale 遠端存取{value}", { value: s.access.tailscale.enabled && s.server.publicUrl ? `:<a href="${esc(s.server.publicUrl)}" target="_blank">${esc(s.server.publicUrl)}</a>` : "" })}</label>
@@ -2246,17 +2444,18 @@ function renderSettings() {
 	m.querySelectorAll('input[name="nk"]').forEach((r) => (r.onchange = () => m.querySelectorAll("[data-show]").forEach((d) => (d.hidden = d.dataset.show !== r.value))));
 	if (wz == null) $("setSave").onclick = () => saveSettings();
 	// ---- 存取 ----
+	if (tab === "access") bindAccessAuth();
 	$("pwSet")?.addEventListener("click", async () => {
 		const next = $("pwNew").value, next2 = $("pwNew2").value;
 		if (next !== next2) return toast(tr("兩次輸入的新密碼不一樣"));
-		const r = await post("/api/auth/password", { current: $("pwCur")?.value ?? "", next }).catch(() => ({ error: tr("連不上管家") }));
+		const r = await post("/api/auth/password", { current: $("pwCur")?.value ?? "", next, setupCode: setState.auth?.setupCode || $("pwSetupCode")?.value.trim() || "" }).catch(() => ({ error: tr("連不上管家") }));
 		if (!r.ok) return toast(r.error || tr("設定失敗"));
 		toast(tr("管理密碼已設定"));
 		collectSettings();
 		setState.auth = await fetch("/api/auth/status").then((x) => x.json()).catch(() => setState.auth);
 		renderSettings(); syncPwBanner();
 	});
-	$("logoutBtn")?.addEventListener("click", async () => { await post("/api/auth/logout", {}); location.reload(); });
+	$("logoutBtn")?.addEventListener("click", async () => { await post("/api/auth/logout", {}); try { sessionStorage.removeItem("steward.unlocked"); } catch {} location.reload(); });
 	$("tsToggle")?.addEventListener("change", async (e) => {
 		const box = e.target; box.disabled = true;
 		const r = await post("/api/settings/tailscale", { enable: box.checked }).catch(() => ({ error: tr("連不上管家") }));
@@ -3471,7 +3670,7 @@ window.openStewardChat = ({ quote } = {}) => {
 	if (!ball.open) toggleBall(true); else setTimeout(() => $("bpInput").focus(), 30);
 };
 
-load().then(() => {
+initAuthLock().then(load).then(() => {
 	// ?project=<id>:直接打開某個專案(iPhone app 從專案頁點「程式碼」用)
 	try { const want = new URLSearchParams(location.search).get("project"); if (want) selectProject(want, "app"); } catch {}
 	try { const st = new URLSearchParams(location.search).get("settings"); if (st) openSettings(st); } catch {}

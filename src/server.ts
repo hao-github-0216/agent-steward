@@ -4,7 +4,8 @@ import { pathInside, SERVICE, serviceHint } from "./platform.ts";
 import { connect as netConnect } from "node:net";
 import type { Duplex } from "node:stream";
 import { appendFileSync, closeSync, mkdirSync, openSync, statSync as fileStat } from "node:fs";
-import { authorize, authorizeTerminal, hasDesktopToken, hasLocalToken, hasPassword, hasSetupCode, isPureLocal, lock, login, logout, setPassword, unlock } from "./terminal-auth.ts";
+import { authorize, authorizeTerminal, authAllowed, currentSetupCode, hasDesktopToken, hasLocalToken, hasPassword, hasSetupCode, isPureLocal, listSessions, lock, login, logout, recordAuthFailure, revokeOthers, revokeSession, setPassword, unlock, unlockSession, issueSession } from "./terminal-auth.ts";
+import { addCredential, hasCredentialFor, hostIsIp, listCredentials, newChallenge, removeCredential, userId as webauthnUserId, verifyLogin, verifyRegistration } from "./webauthn.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { networkInterfaces } from "node:os";
 import { getCurrent, getSession, putCurrent, putSession } from "./code-session.ts";
@@ -493,7 +494,8 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 
 	const lanIps = () => Object.values(networkInterfaces()).flat().filter((n) => n && n.family === "IPv4" && !n.internal && !n.address.startsWith("100.")).map((n) => n!.address);
 	const hostname = (host: string) => host.toLowerCase().replace(/^\[|\]$/g, "");
-	const requestError = (req: IncomingMessage, websocket = false): { status: 403 | 421; error: string } | undefined => {
+	/** Host 與 Origin 的允許清單;WebAuthn 端點也用它確認請求確實來自同源。 */
+	const allowedTargets = () => {
 		const s = settings();
 		const originHosts = new Set(["127.0.0.1", "localhost", ...s.server.hosts.map(hostname), ...(s.access.lan.enabled ? lanIps() : [])]);
 		const hosts = new Set(["::1", ...originHosts]);
@@ -506,6 +508,11 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 			hosts.add(hostname(url.hostname));
 			origins.add(url.origin);
 		} catch { /* 沒有有效的對外網址 */ }
+		return { hosts, origins };
+	};
+	const originAllowed = (origin: string | undefined): boolean => origin !== undefined && allowedTargets().origins.has(origin);
+	const requestError = (req: IncomingMessage, websocket = false): { status: 403 | 421; error: string } | undefined => {
+		const { hosts, origins } = allowedTargets();
 		const host = header(req, "host") ?? "";
 		try {
 			if (!host || /[\s/\\?#@]/.test(host) || !hosts.has(hostname(new URL(`http://${host}`).hostname))) return { status: 421, error: tr("不允許這個主機名稱") };
@@ -520,6 +527,33 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				if (site && site !== "same-origin" && site !== "none" && !hasLocalToken(req) && !hasDesktopToken(req)) return { status: 403, error: tr("不允許跨站請求") };
 			}
 		}
+	};
+
+	/** 從 Host 取網域名稱當 WebAuthn 的 rpId(requestError 已擋掉不認得的主機)。 */
+	const hostRpId = (req: IncomingMessage): string | undefined => {
+		try { return hostname(new URL(`http://${header(req, "host") ?? ""}`).hostname); } catch { return; }
+	};
+	/** passkey 端點需要的 rpId 與 origin;主機名是 IP 時瀏覽器不能用 WebAuthn。 */
+	const webauthnContext = (req: IncomingMessage): { rpId: string; origin: string } | { status: number; error: string } => {
+		const rpId = hostRpId(req);
+		if (!rpId) return { status: 421, error: tr("不允許這個主機名稱") };
+		if (hostIsIp(rpId)) return { status: 400, error: tr("這個網址不能用 Touch ID,請改用 localhost 或 Tailscale 網址") };
+		const origin = header(req, "origin");
+		if (!origin || !originAllowed(origin)) return { status: 403, error: tr("不允許跨站請求") };
+		return { rpId, origin };
+	};
+	/** /api/auth/ 下需要「已登入且已解鎖」的端點用這個;不合格時已自行回覆。 */
+	const requireUnlocked = async (req: IncomingMessage, res: ServerResponse) => {
+		const a = await authorize(req);
+		if (!a.ok) {
+			send(res, a.status, { error: a.reason, login: a.login });
+			return;
+		}
+		if (!a.unlocked) {
+			send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
+			return;
+		}
+		return a;
 	};
 
 	const handler = async (req: IncomingMessage, res: ServerResponse) => {
@@ -543,7 +577,9 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 			if (path.startsWith("/api/auth/")) {
 				if (req.method === "GET" && path === "/api/auth/status") {
 					const a = await authorize(req);
-					return send(res, 200, { authed: a.ok, unlocked: a.ok && a.unlocked, how: a.ok ? a.how : undefined, user: a.ok ? a.user : undefined, hasPassword: hasPassword(), local: isPureLocal(req), reason: a.ok ? undefined : a.reason });
+					const rpId = hostRpId(req);
+					const webauthnOk = !!rpId && !hostIsIp(rpId);
+					return send(res, 200, { authed: a.ok, unlocked: a.ok && a.unlocked, how: a.ok ? a.how : undefined, user: a.ok ? a.user : undefined, hasPassword: hasPassword(), local: isPureLocal(req), reason: a.ok ? undefined : a.reason, hasPasskey: webauthnOk && hasCredentialFor(rpId!), webauthn: webauthnOk, setupCode: !hasPassword() && isPureLocal(req) ? currentSetupCode() : undefined });
 				}
 				if (req.method === "POST" && path === "/api/auth/login") {
 					const r = login(req, String((await body(req)).password ?? ""));
@@ -558,6 +594,84 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				if (req.method === "POST" && (path === "/api/auth/unlock" || path === "/api/auth/lock")) {
 					const r = path === "/api/auth/unlock" ? unlock(req, String((await body(req)).password ?? "")) : lock(req);
 					return r.ok ? send(res, 200, { ok: true }) : send(res, r.status, { error: r.error, login: r.login });
+				}
+				if (req.method === "POST" && path === "/api/auth/webauthn/register/options") {
+					if (!(await requireUnlocked(req, res))) return;
+					const ctx = webauthnContext(req);
+					if ("error" in ctx) return send(res, ctx.status, { error: ctx.error });
+					return send(res, 200, {
+						challenge: newChallenge("register"),
+						rp: { id: ctx.rpId, name: tr("專案管家") },
+						user: { id: webauthnUserId(), name: "steward", displayName: tr("專案管家") },
+						pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+						timeout: 120_000,
+						attestation: "none",
+						authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+						excludeCredentials: listCredentials(ctx.rpId).map((c) => ({ type: "public-key", id: c.id })),
+					});
+				}
+				if (req.method === "POST" && path === "/api/auth/webauthn/register") {
+					if (!(await requireUnlocked(req, res))) return;
+					const ctx = webauthnContext(req);
+					if ("error" in ctx) return send(res, ctx.status, { error: ctx.error });
+					const b = await body(req);
+					const r = verifyRegistration(b, { origin: ctx.origin, rpId: ctx.rpId, challengeKind: "register" });
+					if (!r.ok) return send(res, 400, { error: r.error });
+					const name = String(b.name ?? "").trim().slice(0, 40) || "passkey";
+					const added = addCredential({ id: r.id, publicKey: r.publicKey, alg: r.alg, rpId: ctx.rpId, signCount: r.signCount, name });
+					if (!added.ok) return send(res, 400, { error: added.error });
+					return send(res, 200, { ok: true, id: r.id, name });
+				}
+				if (req.method === "POST" && path === "/api/auth/webauthn/login/options") {
+					const ctx = webauthnContext(req);
+					if ("error" in ctx) return send(res, ctx.status, { error: ctx.error });
+					// 已有 session 時把 challenge 綁在同一個 session,避免拿別人的 challenge 解鎖
+					const a = await authorize(req);
+					return send(res, 200, { challenge: newChallenge("login", a.ok ? a.session : undefined), rpId: ctx.rpId, timeout: 120_000, userVerification: "required", allowCredentials: listCredentials(ctx.rpId).map((c) => ({ type: "public-key", id: c.id })) });
+				}
+				if (req.method === "POST" && path === "/api/auth/webauthn/login") {
+					const ctx = webauthnContext(req);
+					if ("error" in ctx) return send(res, ctx.status, { error: ctx.error });
+					const denied = authAllowed(req);
+					if (denied) return send(res, denied.status, { error: denied.error });
+					const b = await body(req);
+					const a = await authorize(req);
+					const currentSession = a.ok ? a.session : undefined;
+					const r = verifyLogin(b, { origin: ctx.origin, rpId: ctx.rpId, challengeKind: "login", sessionId: currentSession });
+					if (!r.ok) {
+						recordAuthFailure(req);
+						return send(res, 401, { error: r.error });
+					}
+					if (currentSession) {
+						unlockSession(req);
+						return send(res, 200, { ok: true });
+					}
+					if (a.ok) return send(res, 200, { ok: true }); // 本機免登入或桌面 token:沒有 cookie 要發
+					const s = issueSession(req, "passkey");
+					res.writeHead(200, { "content-type": "application/json; charset=utf-8", "set-cookie": s.cookie, "cache-control": "no-store" });
+					return res.end(JSON.stringify({ ok: true }));
+				}
+				const credMatch = path.match(/^\/api\/auth\/credentials(?:\/([A-Za-z0-9_-]{1,255}))?$/);
+				if (credMatch && !credMatch[1] && req.method === "GET") {
+					if (!(await requireUnlocked(req, res))) return;
+					return send(res, 200, { credentials: listCredentials().map(({ id, name, rpId, alg, createdAt, lastUsedAt }) => ({ id, name, rpId, alg, createdAt, lastUsedAt })) });
+				}
+				if (credMatch && credMatch[1] && req.method === "DELETE") {
+					if (!(await requireUnlocked(req, res))) return;
+					return removeCredential(credMatch[1]) ? send(res, 200, { ok: true }) : send(res, 404, { error: tr("找不到這組 passkey") });
+				}
+				if (req.method === "GET" && path === "/api/auth/sessions") {
+					if (!(await requireUnlocked(req, res))) return;
+					return send(res, 200, { sessions: listSessions(req) });
+				}
+				const sessMatch = path.match(/^\/api\/auth\/sessions\/([a-f0-9]{16})$/);
+				if (sessMatch && req.method === "DELETE") {
+					if (!(await requireUnlocked(req, res))) return;
+					return revokeSession(sessMatch[1]).revoked ? send(res, 200, { ok: true }) : send(res, 404, { error: tr("找不到這個登入工作階段") });
+				}
+				if (req.method === "POST" && path === "/api/auth/sessions/revoke-others") {
+					if (!(await requireUnlocked(req, res))) return;
+					return send(res, 200, { ...revokeOthers(req) });
 				}
 				if (req.method === "POST" && path === "/api/auth/password") {
 					const b = await body(req);

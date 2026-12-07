@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
-import { createHash, randomBytes, scryptSync } from "node:crypto";
+import { createHash, constants as cryptoConstants, generateKeyPairSync, randomBytes, scryptSync, sign as cryptoSign } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { createServer as createHttpServer, request as httpRequest } from "node:http";
@@ -127,6 +127,90 @@ async function raw(f, path, headers, body) {
 		req.on("error", reject);
 		req.end(body === undefined ? undefined : JSON.stringify(body));
 	});
+}
+
+// ---------- passkey 測試用的假 authenticator 與 HTTP 包裝(透過 localhost 網域,WebAuthn 不認 IP) ----------
+const b64u = (b) => Buffer.from(b).toString("base64url");
+const LOCAL_ORIGIN = (port) => `http://localhost:${port}`;
+function cborHead(major, len) {
+	if (len < 24) return Buffer.from([(major << 5) | len]);
+	if (len < 0x100) return Buffer.from([(major << 5) | 24, len]);
+	if (len < 0x10000) { const b = Buffer.alloc(3); b[0] = (major << 5) | 25; b.writeUInt16BE(len, 1); return b; }
+	const b = Buffer.alloc(5); b[0] = (major << 5) | 26; b.writeUInt32BE(len, 1); return b;
+}
+const cborInt = (n) => (n >= 0 ? cborHead(0, n) : cborHead(1, -1 - n));
+const cborBytes = (b) => Buffer.concat([cborHead(2, b.length), b]);
+const cborText = (s) => Buffer.concat([cborHead(3, Buffer.byteLength(s)), Buffer.from(s, "utf8")]);
+const cborMap = (entries) => Buffer.concat([cborHead(5, entries.length), ...entries.flatMap(([k, v]) => [typeof k === "number" ? cborInt(k) : cborText(k), v])]);
+function fakeAuthenticator(alg = -7) {
+	const keys = alg === -7 ? generateKeyPairSync("ec", { namedCurve: "prime256v1" }) : generateKeyPairSync("rsa", { modulusLength: 2048 });
+	const jwk = keys.publicKey.export({ format: "jwk" });
+	const cose = alg === -7
+		? cborMap([[1, cborInt(2)], [3, cborInt(-7)], [-1, cborInt(1)], [-2, cborBytes(Buffer.from(jwk.x, "base64url"))], [-3, cborBytes(Buffer.from(jwk.y, "base64url"))]])
+		: cborMap([[1, cborInt(3)], [3, cborInt(-257)], [-1, cborBytes(Buffer.from(jwk.n, "base64url"))], [-2, cborBytes(Buffer.from(jwk.e, "base64url"))]]);
+	return {
+		alg,
+		privateKey: keys.privateKey,
+		credentialId: randomBytes(16),
+		cose,
+		counter: 0,
+		registerAttestation(rpId, challenge, origin) {
+			const sc = Buffer.alloc(4);
+			sc.writeUInt32BE(this.counter, 0);
+			const len = Buffer.alloc(2);
+			len.writeUInt16BE(this.credentialId.length, 0);
+			const ad = Buffer.concat([createHash("sha256").update(rpId).digest(), Buffer.from([0x41 | 0x04 | 0x40]), sc, Buffer.alloc(16), len, this.credentialId, this.cose]);
+			const att = cborMap([["fmt", cborText("none")], ["attStmt", cborMap([])], ["authData", cborBytes(ad)]]);
+			const cd = Buffer.from(JSON.stringify({ type: "webauthn.create", challenge, origin }));
+			return { clientDataJSON: cd.toString("base64url"), attestationObject: att.toString("base64url") };
+		},
+		assertion(rpId, challenge, origin, { counter, tamper = false } = {}) {
+			const used = counter ?? ++this.counter;
+			const sc = Buffer.alloc(4);
+			sc.writeUInt32BE(used, 0);
+			const ad = Buffer.concat([createHash("sha256").update(rpId).digest(), Buffer.from([0x01 | 0x04]), sc]);
+			const cd = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin }));
+			const signed = Buffer.concat([ad, createHash("sha256").update(cd).digest()]);
+			const sig = cryptoSign("sha256", signed, this.alg === -7
+				? { key: this.privateKey, dsaEncoding: "der" }
+				: { key: this.privateKey, padding: cryptoConstants.RSA_PKCS1_PADDING });
+			if (tamper) sig[sig.length - 1] ^= 0xff;
+			return { id: b64u(this.credentialId), clientDataJSON: cd.toString("base64url"), authenticatorData: ad.toString("base64url"), signature: sig.toString("base64url") };
+		},
+	};
+}
+function waHttp(f, path, body, headers = {}, method) {
+	return new Promise((resolve, reject) => {
+		const req = httpRequest(f.base + path, {
+			method: method ?? (body === undefined ? "GET" : "POST"),
+			headers: { host: `localhost:${f.port}`, origin: LOCAL_ORIGIN(f.port), "content-type": "application/json", connection: "close", ...headers },
+		}, (res) => {
+			let data = "";
+			res.on("data", (chunk) => { data += chunk; });
+			res.on("end", () => {
+				let json = null;
+				try { json = JSON.parse(data); } catch { /* 非 JSON 回應 */ }
+				resolve({ status: res.statusCode, json, headers: res.headers });
+			});
+		});
+		req.setTimeout(5000, () => req.destroy(new Error("HTTP request timed out")));
+		req.on("error", reject);
+		req.end(body === undefined ? undefined : JSON.stringify(body ?? {}));
+	});
+}
+async function registerPasskey(f, auth, name = "測試鑰匙") {
+	const options = await waHttp(f, "/api/auth/webauthn/register/options", {}, { cookie: f.cookie });
+	assert.equal(options.status, 200, JSON.stringify(options.json));
+	assert.equal(options.json.rp.id, "localhost");
+	assert.equal(options.json.authenticatorSelection.userVerification, "required");
+	const att = auth.registerAttestation(options.json.rp.id, options.json.challenge, LOCAL_ORIGIN(f.port));
+	return waHttp(f, "/api/auth/webauthn/register", { name, ...att }, { cookie: f.cookie });
+}
+async function passkeyLogin(f, auth, { cookie, tamper = false, counter } = {}) {
+	const options = await waHttp(f, "/api/auth/webauthn/login/options", {}, cookie ? { cookie } : {});
+	assert.equal(options.status, 200, JSON.stringify(options.json));
+	const assertion = auth.assertion(options.json.rpId, options.json.challenge, LOCAL_ORIGIN(f.port), { tamper, counter });
+	return waHttp(f, "/api/auth/webauthn/login", assertion, cookie ? { cookie } : {});
 }
 
 test("本機權杖採 0600、重啟不變;嚴格模式擋無權杖與錯誤權杖", { timeout: 25000 }, async (t) => {
@@ -439,4 +523,137 @@ test("CLI、MCP 與 pi 簡報都會使用 STEWARD_DATA_DIR 的本機權杖", { t
 		assert.match(r.message.content, /fixture progress/);
 	`;
 	await exec(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script], { env, timeout: 5000 });
+});
+
+// ---------- passkey(WebAuthn)端點 ----------
+test("passkey:註冊後清單與刪除;鎖定時要重新解鎖才能用 passkey 解鎖既有 session", { timeout: 25000 }, async (t) => {
+	const f = await launch(t);
+	await f.login();
+	const auth = fakeAuthenticator(-7);
+	assert.equal((await registerPasskey(f, auth)).status, 200);
+	assert.equal((await registerPasskey(f, auth)).status, 400, "同一組 credential 重複註冊要拒絕");
+	const status = await waHttp(f, "/api/auth/status", undefined, { cookie: f.cookie });
+	assert.equal(status.json.hasPasskey, true);
+	assert.equal(status.json.webauthn, true);
+	const options = await waHttp(f, "/api/auth/webauthn/register/options", {}, { cookie: f.cookie });
+	assert.deepEqual(options.json.excludeCredentials.map((c) => c.id), [b64u(auth.credentialId)]);
+	assert.equal((await f.browserPost("/api/auth/lock")).status, 200);
+	await locked(await f.browser("/api/board"));
+	const denied = await waHttp(f, "/api/auth/webauthn/register/options", {}, { cookie: f.cookie });
+	assert.equal(denied.status, 401);
+	assert.equal(denied.json.locked, true);
+	assert.equal((await waHttp(f, "/api/auth/credentials", undefined, { cookie: f.cookie })).status, 401);
+	const login = await passkeyLogin(f, auth, { cookie: f.cookie });
+	assert.equal(login.status, 200, JSON.stringify(login.json));
+	assert.equal(login.headers["set-cookie"], undefined, "解鎖既有 session 不應發新 cookie");
+	assert.equal((await f.browser("/api/board")).status, 200);
+	const list = await waHttp(f, "/api/auth/credentials", undefined, { cookie: f.cookie });
+	assert.equal(list.status, 200);
+	assert.equal(list.json.credentials.length, 1);
+	const [cred] = list.json.credentials;
+	assert.equal(cred.name, "測試鑰匙");
+	assert.equal(cred.rpId, "localhost");
+	assert.equal(cred.alg, -7);
+	assert.equal(cred.id, b64u(auth.credentialId));
+	assert.ok(cred.createdAt && cred.lastUsedAt);
+	assert.equal((await waHttp(f, "/api/auth/credentials/whatever", undefined, { cookie: f.cookie }, "DELETE")).status, 404);
+	assert.equal((await waHttp(f, `/api/auth/credentials/${cred.id}`, undefined, { cookie: f.cookie }, "DELETE")).status, 200);
+	assert.equal((await waHttp(f, "/api/auth/credentials", undefined, { cookie: f.cookie })).json.credentials.length, 0);
+	if (process.platform !== "win32") assert.equal(statSync(join(f.data, "credentials.json")).mode & 0o777, 0o600);
+	const stored = JSON.parse(readFileSync(join(f.data, "credentials.json"), "utf8"));
+	assert.deepEqual(stored.devices, []);
+	assert.match(stored.userId, /^[A-Za-z0-9_-]+$/);
+});
+
+test("passkey:沒登入時驗證成功會發新 session(立即解鎖);RSA 金鑰也可", { timeout: 25000 }, async (t) => {
+	const f = await launch(t);
+	await f.login();
+	const auth = fakeAuthenticator(-257);
+	assert.equal((await registerPasskey(f, auth)).status, 200);
+	await f.browserPost("/api/auth/logout");
+	const login = await passkeyLogin(f, auth);
+	assert.equal(login.status, 200, JSON.stringify(login.json));
+	const cookie = login.headers["set-cookie"]?.[0];
+	assert.match(cookie ?? "", /^steward_session=[a-f0-9]{64};/);
+	assert.equal((await f.request("/api/board", { headers: { cookie } })).status, 200);
+	const status = await waHttp(f, "/api/auth/status", undefined, { cookie });
+	assert.equal(status.json.authed, true);
+	assert.equal(status.json.how, "passkey");
+	assert.equal(status.json.unlocked, true);
+	// 沒帶任何 cookie 時,登入選項照給
+	const options = await waHttp(f, "/api/auth/webauthn/login/options", {});
+	assert.equal(options.json.allowCredentials.length, 1);
+});
+
+test("passkey:簽章被改、憑證不存在都拒絕,並計入來源失敗次數(與密碼共用)", { timeout: 25000 }, async (t) => {
+	const f = await launch(t, { env: { STEWARD_LOCK_MS: "1000" } });
+	await f.login();
+	const auth = fakeAuthenticator();
+	assert.equal((await registerPasskey(f, auth)).status, 200);
+	const badId = await waHttp(f, "/api/auth/webauthn/login/options", {}, { cookie: f.cookie });
+	const forged = auth.assertion(badId.json.rpId, badId.json.challenge, LOCAL_ORIGIN(f.port));
+	forged.id = b64u(randomBytes(16));
+	assert.equal((await waHttp(f, "/api/auth/webauthn/login", forged, { cookie: f.cookie })).status, 401);
+	await f.browserPost("/api/auth/logout");
+	for (let n = 0; n < 4; n++) { const r = await passkeyLogin(f, auth, { tamper: true }); assert.equal(r.status, 401, JSON.stringify(r.json)); }
+	assert.equal((await passkeyLogin(f, auth, { tamper: true })).status, 403, "第五次失敗後連 passkey 也暫停");
+	assert.equal((await f.post("/api/auth/login", { password: PASSWORD }, { origin: f.base })).status, 403, "passkey 失敗吃掉了密碼的額度");
+});
+
+test("passkey:用 IP 位址打開時 WebAuthn 停用,options 回 400", { timeout: 20000 }, async (t) => {
+	const f = await launch(t);
+	await f.login();
+	const loginOptions = await f.post("/api/auth/webauthn/login/options", {}, { origin: f.base, cookie: f.cookie });
+	assert.equal(loginOptions.status, 400);
+	assert.match((await loginOptions.json()).error, /不能用 Touch ID/);
+	assert.equal((await f.post("/api/auth/webauthn/register/options", {}, { origin: f.base, cookie: f.cookie })).status, 400);
+	const status = await (await f.browser("/api/auth/status")).json();
+	assert.equal(status.webauthn, false);
+	assert.equal(status.hasPasskey, false);
+});
+
+test("沒設定密碼時,只有純本機請求能在 status 拿到設定碼", { timeout: 25000 }, async (t) => {
+	const f = await launch(t, { password: false });
+	const status = await (await f.request("/api/auth/status")).json();
+	assert.equal(status.hasPassword, false);
+	assert.match(status.setupCode, /^\d{8}$/);
+	const forwarded = await (await f.request("/api/auth/status", { headers: { "x-forwarded-for": "100.64.1.2" } })).json();
+	assert.equal(forwarded.setupCode, undefined);
+	const tailscale = await (await f.request("/api/auth/status", { headers: { "tailscale-user-login": "test@example.invalid" } })).json();
+	assert.equal(tailscale.setupCode, undefined);
+	const g = await launch(t);
+	assert.equal((await (await g.request("/api/auth/status")).json()).setupCode, undefined);
+});
+
+test("session 清單、逐一登出與登出其他裝置(需已登入且已解鎖)", { timeout: 25000 }, async (t) => {
+	const f = await launch(t);
+	await f.login({ "user-agent": "browser-a" });
+	const cookieA = f.cookie;
+	const cookieB = await f.login({ "user-agent": "browser-b" });
+	const listA = await waHttp(f, "/api/auth/sessions", undefined, { cookie: cookieA });
+	assert.equal(listA.status, 200);
+	assert.equal(listA.json.sessions.length, 2);
+	const a = listA.json.sessions.find((s) => s.current);
+	const b = listA.json.sessions.find((s) => !s.current);
+	assert.equal(a.ua, "browser-a");
+	assert.match(a.id, /^[a-f0-9]{16}$/);
+	assert.equal(a.how, "password");
+	assert.ok(a.createdAt && a.lastUsedAt);
+	assert.equal(b.ua, "browser-b");
+	assert.equal((await waHttp(f, "/api/auth/sessions", undefined, {})).status, 401, "沒登入不能列清單");
+	assert.equal((await f.request("/api/auth/lock", { method: "POST", headers: { origin: f.base, cookie: cookieA } })).status, 200);
+	assert.equal((await waHttp(f, "/api/auth/sessions", undefined, { cookie: cookieA })).status, 401, "鎖定時不能列清單");
+	assert.equal((await waHttp(f, `/api/auth/sessions/${b.id}`, undefined, { cookie: cookieA }, "DELETE")).status, 401, "鎖定時不能登出別人");
+	assert.equal((await f.request("/api/auth/unlock", { method: "POST", headers: { origin: f.base, cookie: cookieA, "content-type": "application/json" }, body: JSON.stringify({ password: PASSWORD }) })).status, 200);
+	assert.equal((await waHttp(f, `/api/auth/sessions/${b.id}`, undefined, { cookie: cookieA }, "DELETE")).status, 200);
+	assert.equal((await waHttp(f, `/api/auth/sessions/${b.id}`, undefined, { cookie: cookieA }, "DELETE")).status, 404);
+	assert.equal((await f.request("/api/board", { headers: { cookie: cookieB } })).status, 401);
+	const cookieC = await f.login({ "user-agent": "browser-c" });
+	const others = await waHttp(f, "/api/auth/sessions/revoke-others", {}, { cookie: cookieC });
+	assert.equal(others.status, 200);
+	assert.equal(others.json.revoked, 1);
+	assert.equal((await f.request("/api/board", { headers: { cookie: cookieA } })).status, 401);
+	const after = await waHttp(f, "/api/auth/sessions", undefined, { cookie: cookieC });
+	assert.equal(after.json.sessions.length, 1);
+	assert.equal(after.json.sessions[0].current, true);
 });
