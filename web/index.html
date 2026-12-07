@@ -890,7 +890,7 @@ try {
 		<div class="tkeys" id="tkeys" role="toolbar" data-t-aria-label aria-label="終端機按鍵">
 			<button type="button" class="tpin" data-k="kbd" data-t-aria-label aria-label="叫出或收起鍵盤">⌨︎</button>
 			<div class="tscroll">
-				<button type="button" data-k="up" data-t-aria-label aria-label="上">↑</button><button type="button" data-k="down" data-t-aria-label aria-label="下">↓</button><button type="button" data-k="left" data-t-aria-label aria-label="左">←</button><button type="button" data-k="right" data-t-aria-label aria-label="右">→</button><button type="button" data-k="enter" aria-label="Enter">⏎</button><span class="tsep"></span>
+				<button type="button" data-k="up" data-t-aria-label aria-label="上">↑</button><button type="button" data-k="down" data-t-aria-label aria-label="下">↓</button><button type="button" data-k="left" data-t-aria-label aria-label="左">←</button><button type="button" data-k="right" data-t-aria-label aria-label="右">→</button><button type="button" data-k="enter" aria-label="Enter">⏎</button><button type="button" data-k="paste" data-t-aria-label aria-label="貼上剪貼簿" data-t>貼上</button><span class="tsep"></span>
 				<button type="button" data-k="esc">Esc</button><button type="button" data-k="tab">Tab</button><button type="button" class="tmod" data-k="ctrl" data-t-aria-label aria-label="Control(點一下只用在下一個鍵,點兩下鎖住)">Ctrl</button><button type="button" class="tmod" data-k="alt" data-t-aria-label aria-label="Alt(點一下只用在下一個鍵,點兩下鎖住)">Alt</button><span class="tsep"></span>
 				<button type="button" data-k="herdr" data-t-aria-label aria-label="herdr 快捷鍵">herdr ▴</button><button type="button" data-k="stab" aria-label="Shift Tab">⇧Tab</button><button type="button" data-k="ctrlc" aria-label="Control C">⌃C</button><span class="tsep"></span>
 				<button type="button" data-k="t:~">~</button><button type="button" data-k="t:/">/</button><button type="button" data-k="t:|">|</button><button type="button" data-k="t:-">-</button><button type="button" data-k="t:_">_</button><span class="tsep"></span>
@@ -1956,6 +1956,51 @@ function hookTermMods(t) {
 		return orig(data, wasUserInput);
 	};
 }
+/** 按鍵的觸感回饋:Android 用 vibrate;iPhone(iOS 18 起)沒有 vibrate,改點一下隱藏的系統開關,系統會震一下 */
+const haptic = (() => {
+	let label;
+	return () => {
+		if (navigator.vibrate) { navigator.vibrate(8); return; }
+		if (!touchDevice) return;
+		if (!label) {
+			label = document.createElement("label");
+			label.setAttribute("aria-hidden", "true");
+			label.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none";
+			const input = document.createElement("input");
+			input.type = "checkbox"; input.setAttribute("switch", ""); input.tabIndex = -1;
+			label.append(input); document.body.append(label);
+		}
+		label.click();
+	};
+})();
+/** 快捷列的「貼上」:讀剪貼簿,文字照貼;只有圖片時跟 Cmd+V 一樣上傳後貼路徑 */
+async function pasteFromClipboard() {
+	const t = xterm(), clip = navigator.clipboard;
+	if (!t) return;
+	const fail = () => toast(tr("讀不到剪貼簿:長按終端機,用系統選單的「貼上」"));
+	if (!isSecureContext || !clip) return fail();
+	try {
+		if (clip.read) {
+			const items = await clip.read();
+			for (const it of items) if (it.types.includes("text/plain")) {
+				const text = await (await it.getType("text/plain")).text();
+				if (text) { t.paste(text); return; }
+			}
+			const imgs = [];
+			for (const it of items) {
+				const type = it.types.find((x) => x.startsWith("image/"));
+				if (type) { const b = await it.getType(type); imgs.push(new File([b], `paste.${type.split("/")[1] || "png"}`, { type })); }
+			}
+			if (imgs.length) return pasteImages(t, imgs);
+			return toast(tr("剪貼簿是空的"));
+		}
+		const text = await clip.readText();
+		if (text) t.paste(text); else toast(tr("剪貼簿是空的"));
+	} catch (e) {
+		clog("paste-btn-fail", { error: String(e?.name || e) });
+		if (e?.name !== "AbortError") fail(); // 使用者沒按系統的「貼上」是 NotAllowedError/AbortError,不用吵
+	}
+}
 (function setupTermKeys() {
 	const bar = $("tkeys"), panel = $("tpanel");
 	if (!bar) return;
@@ -1974,6 +2019,7 @@ function hookTermMods(t) {
 			c.timer = setTimeout(() => {
 				if (cur !== c) return;
 				c.repeating = true;
+				haptic();
 				sendTermKey(c.k);
 				c.timer = setInterval(() => sendTermKey(c.k), 70);
 			}, 380);
@@ -1987,7 +2033,9 @@ function hookTermMods(t) {
 		const c = cur;
 		if (!c) return;
 		clear();
+		if (!c.repeating) haptic();
 		if (c.k === "kbd") return; // ⌨︎ 在 click 處理(要「點一下」才叫得出鍵盤)
+		if (c.k === "paste") return; // 貼上在 click 處理(讀剪貼簿要在 click 裡才算使用者操作)
 		if (c.k === "herdr") { panel.hidden = !panel.hidden; return; }
 		if (c.k === "ctrl" || c.k === "alt") {
 			const now = performance.now();
@@ -1998,6 +2046,7 @@ function hookTermMods(t) {
 		if (c.typing && !typingNow()) showSoftKbd(); // 按鍵前在打字:鍵盤保持開著
 	});
 	bar.addEventListener("click", (e) => {
+		if (e.target.closest("#tpanel button")) haptic();
 		const hk = e.target.closest("button[data-hk]")?.dataset.hk;
 		if (hk) { panel.hidden = true; termSend(`\x02${hk}`); return; } // herdr 快捷鍵:Ctrl+B 再一個鍵(只動這個畫面)
 		// 關閉分頁:herdr 不會先問,分頁裡的 agent 會直接被關掉,所以這裡先確認(Ctrl+B 再 Shift+X)
@@ -2010,7 +2059,9 @@ function hookTermMods(t) {
 		// 字體大小(窄手機上方的 A−/A+ 放不下,改放這裡);面板不收,可以連按
 		const tf = Number(e.target.closest("button[data-tf]")?.dataset.tf);
 		if (tf) { $(tf > 0 ? "fontUp" : "fontDown").click(); toast(tr("字體 {n}", { n: fontSize })); return; }
-		if (e.target.closest("button[data-k]")?.dataset.k !== "kbd") return;
+		const k = e.target.closest("button[data-k]")?.dataset.k;
+		if (k === "paste") { pasteFromClipboard(); return; }
+		if (k !== "kbd") return;
 		const t = xterm(), ta = t?.textarea;
 		if (!ta) return;
 		if (kbdTyping) ta.blur(); else showSoftKbd();
