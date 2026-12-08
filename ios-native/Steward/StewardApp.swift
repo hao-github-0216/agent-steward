@@ -67,6 +67,7 @@ struct StewardApp: App {
                     if now == .active {
                         model.lockOnResumeIfNeeded()
                         privacyShield.hide()
+                        Task { await model.reportAway(false) }
                         Task {
                             if model.phase == .locked { await model.autoUnlockIfNeeded() }
                             else if model.phase == .ready {
@@ -81,6 +82,11 @@ struct StewardApp: App {
                             model.appLock.didEnterBackground()
                             model.stopEvents()
                             model.code.flushDrafts()
+                            let bg = BackgroundTime(name: "StewardChatAway")
+                            Task {
+                                defer { bg.end() }
+                                await model.reportAway(true)
+                            }
                         }
                     }
                 }

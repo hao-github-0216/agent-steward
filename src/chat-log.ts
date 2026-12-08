@@ -8,6 +8,12 @@ import { DATA_DIR } from "./config.ts";
 
 const DIR = join(DATA_DIR, "chats");
 const listeners = new Set<(pid: string) => void>();
+const appendListeners = new Set<(pid: string, entry: ChatEntry) => void>();
+
+export function onChatAppend(fn: (pid: string, entry: ChatEntry) => void): () => void {
+	appendListeners.add(fn);
+	return () => appendListeners.delete(fn);
+}
 
 export function onChatChange(fn: (pid: string) => void): () => void {
 	listeners.add(fn);
@@ -60,6 +66,13 @@ export function appendChat(pid: string, e: Omit<ChatEntry, "id" | "at">): ChatEn
 	const entry: ChatEntry = { id: `${Date.now().toString(36).padStart(9, "0")}-${randomBytes(3).toString("hex")}`, at: new Date().toISOString(), ...e };
 	appendFileSync(file(pid), `${JSON.stringify(entry)}\n`);
 	notifyChatChange(pid);
+	for (const fn of appendListeners) {
+		try {
+			fn(pid, entry);
+		} catch {
+			/* 監聽者出錯不影響存檔及其他通知 */
+		}
+	}
 	return entry;
 }
 

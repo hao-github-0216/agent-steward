@@ -9,7 +9,7 @@ import { addCredential, addDeviceKey, hasCredentialFor, hasDeviceKey, hostIsIp, 
 import { execFileSync, spawn } from "node:child_process";
 import { networkInterfaces } from "node:os";
 import { getCurrent, getSession, putCurrent, putSession } from "./code-session.ts";
-import { listDevices, pushAll, pushMode, registerDevice, unregisterDevice } from "./apns.ts";
+import { listDevices, pushAll, pushMode, registerDevice, tokenMatches, unregisterDevice } from "./apns.ts";
 import { desktopSignal, expandHome, findTailscale, onSettingsChange, providerLabel, publicSettings, settings, stripMasked, updateSettings } from "./settings.ts";
 import { hermesSecret, notify } from "./notify.ts";
 import { APP_DIR, agentIdOf, chooseCardAgent, dispatchableAgents, listAgents, setAgent } from "./agents.ts";
@@ -29,7 +29,8 @@ import { chatUsesCli, compatInfo, fillEmptyRouting, missingCoreRoutes, imageRout
 import { mentionsPrivate, publicProjectView } from "./privacy.ts";
 import { embedTexts } from "./recall.ts";
 import { BUILTINS, detectPiProviders, type ProviderConfig } from "./settings.ts";
-import { appendChat, updateChat, clearChat, getSuggestions, putSuggestions, readChat, recentChat, markShared, unseenImageTurns, onChatChange, type ChatQuote } from "./chat-log.ts";
+import { appendChat, updateChat, clearChat, getSuggestions, putSuggestions, readChat, recentChat, markShared, unseenImageTurns, onChatChange, onChatAppend, type ChatQuote } from "./chat-log.ts";
+import { chatReplyPush, clearAway, markAway, takeAway } from "./chat-away.ts";
 import { CodeError, diffIn, fileForChat, fileStamps, findFiles, fsOp, gitActionIn, inProject, isRepo, listDir, rawFile, readFile, statusIn, uploadFile, viewFile, writeFile, writePdf } from "./code.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
@@ -137,6 +138,13 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 	});
 	const offChatChange = onChatChange((pid) => {
 		for (const c of clients) c.write(`data: ${JSON.stringify({ what: "chat", project: pid })}\n\n`);
+	});
+	const offChatAppend = onChatAppend((pid, entry) => {
+		if (entry.role !== "bot") return;
+		const tokens = takeAway(pid);
+		const project = store.project(pid);
+		if (!project) return;
+		for (const token of tokens) void pushAll(chatReplyPush(project, entry), token).catch(() => {});
 	});
 
 	/** 用名稱找專案(不分大小寫;名稱的一部分只對到一個也算) */
@@ -1274,6 +1282,18 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				if (req.method === "POST" || (!v && url.searchParams.get("ensure") === "1")) v = (await makeSuggestions(p).catch(() => null)) ?? v;
 				return send(res, 200, { items: v?.items ?? [], at: v?.at ?? null, pending: suggesting.has(p.id) });
 			}
+			const maway = path.match(/^\/api\/chat\/([^/]+)\/away$/);
+			if (maway && (req.method === "POST" || req.method === "DELETE")) {
+				const p = store.project(decodeURIComponent(maway[1]));
+				if (!p) return send(res, 404, { error: "unknown project" });
+				const b = await body(req);
+				if (typeof b?.token !== "string" || !b.token.trim()) return send(res, 400, { error: tr("device token 格式不對") });
+				const device = listDevices().find((d) => tokenMatches(d, b.token));
+				if (!device) return send(res, 404, { error: "unknown device" });
+				if (req.method === "POST") markAway(p.id, device.token);
+				else clearAway(p.id, device.token);
+				return send(res, 200, { ok: true });
+			}
 			// 對話紀錄:分段讀(往上捲載入更早的)、清除
 			const mchat = path.match(/^\/api\/chat\/([^/]+)$/);
 			if (mchat && (req.method === "GET" || req.method === "DELETE")) {
@@ -1747,6 +1767,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 	});
 	return async () => {
 		offChatChange();
+		offChatAppend();
 		clearTimeout(integrityTimer);
 		for (const client of clients) client.end();
 		await Promise.all([...listening.values()].map((server) => new Promise<void>((done) => server.close(() => done()))));

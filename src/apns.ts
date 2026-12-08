@@ -90,7 +90,7 @@ export function registerDevice(token: string, env: string, name?: string, platfo
 }
 
 /** 比對 token:iOS 不分大小寫,Android 精確比對 */
-function tokenMatches(d: PushDevice, token: string): boolean {
+export function tokenMatches(d: PushDevice, token: string): boolean {
 	return d.platform === "ios" ? d.token === token.toLowerCase() : d.token === token;
 }
 

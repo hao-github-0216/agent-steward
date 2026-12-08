@@ -177,6 +177,9 @@ final class AppModel {
     var chatBusy = false
     var chatUnread = false
     var chatRevision: [String: Int] = [:]
+    private(set) var awaitingProjects: [String: Int] = [:]
+    /// 每個專案最後一次開始等回答的時間;聊天框在等待中被關掉時不會結束等待,靠這個讓它過期
+    private var awaitingSince: [String: Date] = [:]
     /// 終端機:這個專案還沒有 herdr space,問要不要建立
     var needSpace: String?
     var termState = TermState()
@@ -715,6 +718,30 @@ final class AppModel {
             try? await Task.sleep(for: .milliseconds(400))
             if Task.isCancelled { return }
             await self?.refresh()
+        }
+    }
+
+    func beginAwaiting(_ project: String) {
+        awaitingProjects[project, default: 0] += 1
+        awaitingSince[project] = .now
+    }
+
+    func endAwaiting(_ project: String) {
+        guard let count = awaitingProjects[project] else { return }
+        if count > 1 { awaitingProjects[project] = count - 1 }
+        else { awaitingProjects.removeValue(forKey: project); awaitingSince.removeValue(forKey: project) }
+    }
+
+    func reportAway(_ away: Bool) async {
+        // 開始等超過 5 分鐘還沒結束(管家最多答 4 分鐘):當成已經結束,不再跟管家說在等
+        for (project, since) in awaitingSince where Date.now.timeIntervalSince(since) > 300 {
+            awaitingProjects.removeValue(forKey: project)
+            awaitingSince.removeValue(forKey: project)
+        }
+        guard !isDemo, let token = PushState.shared.token, let api else { return }
+        for project in Array(awaitingProjects.keys) {
+            if away { try? await api.chatAway(project: project, token: token) }
+            else { try? await api.chatBack(project: project, token: token) }
         }
     }
 

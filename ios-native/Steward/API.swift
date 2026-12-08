@@ -180,6 +180,18 @@ struct API {
         return try await call(request(path))
     }
 
+    func chatAway(project: String, token: String) async throws {
+        struct OK: Decodable { var ok: Bool? }
+        let id = project.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? project
+        let _: OK = try await call(request("api/chat/\(id)/away", method: "POST", body: ["token": token]))
+    }
+
+    func chatBack(project: String, token: String) async throws {
+        struct OK: Decodable { var ok: Bool? }
+        let id = project.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? project
+        let _: OK = try await call(request("api/chat/\(id)/away", method: "DELETE", body: ["token": token]))
+    }
+
     func ask(project: String, message: String, attachments: [Attachment] = [], quote: ChatQuote? = nil) async throws -> ChatReply {
         var body: [String: Any] = ["project": project, "message": message]
         if let quote, let text = quote.text {

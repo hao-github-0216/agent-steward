@@ -42,6 +42,7 @@ private struct ChatContent: View {
     @State private var sending = false
     @State private var recovering = false
     @State private var waiting: ReplyWait?
+    @State private var awaitingProject: String?
     @State private var waitingError = ""
     @State private var roundID = UUID()
     @State private var quote: ChatQuote?
@@ -377,6 +378,8 @@ private struct ChatContent: View {
         quote = nil
         attachError = nil
         sending = true
+        awaitingProject = project.id
+        model.beginAwaiting(project.id)
         model.chatBusy = true
         let tempId = "local-\(UUID().uuidString)"
         var mine = ChatEntry(id: tempId, role: "me", text: text)
@@ -401,11 +404,18 @@ private struct ChatContent: View {
             } catch {
                 items.append(ChatEntry(id: "local-\(UUID().uuidString)", role: "bot", text: error.localizedDescription, error: true))
             }
+            finishAwaiting()
             sending = false
             model.chatBusy = false
             if !model.showChat { model.chatUnread = true }
             suggestions = (try? await api.suggestions(project: project.id)) ?? suggestions
         }
+    }
+
+    private func finishAwaiting() {
+        guard let project = awaitingProject else { return }
+        awaitingProject = nil
+        model.endAwaiting(project)
     }
 
     private func beginWaiting(known: Set<String>, expectsQuestion: Bool, sentAt: Date, why: String) async {
@@ -432,6 +442,7 @@ private struct ChatContent: View {
         case .waiting:
             return
         }
+        finishAwaiting()
         waiting = nil
         recovering = false
         sending = false
@@ -461,6 +472,8 @@ private struct ChatContent: View {
         let sentAt = Date.now
         roundID = UUID()
         sending = true
+        awaitingProject = project.id
+        model.beginAwaiting(project.id)
         model.chatBusy = true
         Task {
             let bg = BackgroundTime(name: "StewardRetry")
@@ -474,6 +487,7 @@ private struct ChatContent: View {
             } catch {
                 items.append(ChatEntry(id: "local-\(UUID().uuidString)", role: "bot", text: error.localizedDescription, error: true))
             }
+            finishAwaiting()
             sending = false
             model.chatBusy = false
         }
@@ -491,6 +505,8 @@ private struct ChatContent: View {
         let files = attachments.compactMap { switch $0.kind { case .projectFile(let r), .editorFile(let r, _): r; default: nil } }
         draft = ""
         sending = true
+        awaitingProject = project.id
+        model.beginAwaiting(project.id)
         model.chatBusy = true
         let known = Set(items.map(\.id))
         let sentAt = Date.now
@@ -510,6 +526,7 @@ private struct ChatContent: View {
             } catch {
                 items.append(ChatEntry(id: "local-\(UUID().uuidString)", role: "bot", text: error.localizedDescription, error: true))
             }
+            finishAwaiting()
             sending = false
             model.chatBusy = false
         }

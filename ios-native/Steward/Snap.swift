@@ -221,6 +221,7 @@ struct SnapSheet: View {
     @State private var turns: [(q: String, a: String, error: Bool)] = []
     @State private var busy = false
     @State private var waiting: ReplyWait?
+    @State private var awaitingProject: String?
     @State private var waitingQuestion = ""
     @State private var waitingError = ""
     @State private var roundID = UUID()
@@ -386,19 +387,25 @@ struct SnapSheet: View {
         let bg = BackgroundTime(name: "StewardSnapAsk")
         defer {
             bg.end()
-            if waiting == nil { busy = false }
+            if waiting == nil {
+                finishAwaiting()
+                busy = false
+            }
         }
-        let known = Set((try? await api.chat(project: projectId))?.items.map(\.id) ?? [])
+        let project = projectId
+        let known = Set((try? await api.chat(project: project))?.items.map(\.id) ?? [])
         let sentAt = Date.now
+        awaitingProject = project
+        model.beginAwaiting(project)
         do {
             let r: ChatReply
             if turns.isEmpty {
-                r = try await api.askSnap(project: projectId, message: message, snap: snap)
+                r = try await api.askSnap(project: project, message: message, snap: snap)
                 pane = r.snap?.pane
                 // 終端機圈的:管家依窗格判斷是哪個專案的事
                 if let p = r.snap?.project, p != projectId, model.project(p) != nil { projectId = p }
             } else {
-                r = try await api.ask(project: projectId, message: message)
+                r = try await api.ask(project: project, message: message)
             }
             let ok = r.bot?.error != true && r.error == nil
             turns.append((shown, r.answer ?? r.bot?.text ?? r.error ?? "", !ok))
@@ -412,6 +419,12 @@ struct SnapSheet: View {
         } catch {
             turns.append((shown, error.localizedDescription, true))
         }
+    }
+
+    private func finishAwaiting() {
+        guard let project = awaitingProject else { return }
+        awaitingProject = nil
+        model.endAwaiting(project)
     }
 
     private func checkWaiting() async {
@@ -434,6 +447,7 @@ struct SnapSheet: View {
         case .waiting:
             return
         }
+        finishAwaiting()
         waiting = nil
         busy = false
     }
