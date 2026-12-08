@@ -1,5 +1,7 @@
+import { wrapLines } from "./pdf-edit.js";
+
 // 把標註寫入各頁的 /Annots,原本的頁面內容串流保持不變。
-export async function applyAnnotations(PDFLib, bytes, ops) {
+export async function applyAnnotations(PDFLib, bytes, ops, opts = {}) {
 	const { PDFDocument, PDFName, PDFArray, PDFDict, PDFRawStream, PDFRef, PDFString, PDFHexString, PDFNumber, StandardFonts } = PDFLib;
 	const doc = await PDFDocument.load(bytes, { updateMetadata: false });
 	const ctx = doc.context, pages = doc.getPages();
@@ -7,7 +9,53 @@ export async function applyAnnotations(PDFLib, bytes, ops) {
 	const num = (n) => PDFNumber.of(n).toString();
 	const nums = (values) => values.map(num).join(" ");
 	const subtypes = { highlight: "Highlight", underline: "Underline", strikeout: "StrikeOut", freetext: "FreeText", ink: "Ink" };
-	let font;
+	let font, outlineFont, outlineFontTried = false;
+	function outlineText(text, fontSize, rect) {
+		if (!outlineFontTried) {
+			outlineFontTried = true;
+			if (opts.fontkit && opts.cjkFont) {
+				const data = opts.cjkFont instanceof Uint8Array ? opts.cjkFont : new Uint8Array(opts.cjkFont);
+				outlineFont = opts.fontkit.create(data);
+			}
+		}
+		if (!outlineFont) return;
+		const scale = fontSize / outlineFont.unitsPerEm;
+		const lines = wrapLines(text, Math.max(0, rect[2] - rect[0] - 4), (line) => outlineFont.layout(line).positions.reduce((width, p) => width + p.xAdvance, 0) * scale);
+		const commands = [];
+		for (const [i, line] of lines.entries()) {
+			const run = outlineFont.layout(line);
+			let advanceX = 0, advanceY = 0;
+			for (const [j, glyph] of run.glyphs.entries()) {
+				const position = run.positions[j], path = glyph.path.commands;
+				if (path.length) {
+					commands.push(`q ${nums([scale, 0, 0, scale, rect[0] + 2 + (advanceX + position.xOffset) * scale, rect[3] - 2 - fontSize * (1 + i * 1.2) + (advanceY + position.yOffset) * scale])} cm`);
+					let x = 0, y = 0, startX = 0, startY = 0;
+					for (const { command, args } of path) {
+						if (command === "moveTo") {
+							[x, y] = args; startX = x; startY = y;
+							commands.push(`${nums(args)} m`);
+						} else if (command === "lineTo") {
+							[x, y] = args;
+							commands.push(`${nums(args)} l`);
+						} else if (command === "quadraticCurveTo") {
+							const [cx, cy, endX, endY] = args;
+							commands.push(`${nums([x + (cx - x) * 2 / 3, y + (cy - y) * 2 / 3, endX + (cx - endX) * 2 / 3, endY + (cy - endY) * 2 / 3, endX, endY])} c`);
+							x = endX; y = endY;
+						} else if (command === "bezierCurveTo") {
+							[x, y] = args.slice(4);
+							commands.push(`${nums(args)} c`);
+						} else if (command === "closePath") {
+							x = startX; y = startY;
+							commands.push("h");
+						}
+					}
+					commands.push("f", "Q");
+				}
+				advanceX += position.xAdvance; advanceY += position.yAdvance;
+			}
+		}
+		return commands;
+	}
 	const arrayNumbers = (array) => array.asArray().map((value) => value.asNumber());
 	const findAnnotation = (annots, id) => {
 		const match = /^(\d+)R(\d+)?$/.exec(id);
@@ -20,6 +68,7 @@ export async function applyAnnotations(PDFLib, bytes, ops) {
 		const rgb = nums(color);
 		const commands = ["q", `${rgb} RG`, `${rgb} rg`];
 		const resources = {};
+		let outlined = false;
 		if (op.type === "highlight" || op.type === "underline" || op.type === "strikeout") {
 			annot.set(name("QuadPoints"), ctx.obj(op.quads.flat()));
 			if (op.type === "highlight") {
@@ -51,25 +100,41 @@ export async function applyAnnotations(PDFLib, bytes, ops) {
 			annot.set(name("DA"), PDFString.of(`/Helv ${num(op.fontSize)} Tf ${rgb} rg`));
 			font ||= await doc.embedFont(StandardFonts.Helvetica);
 			resources.Font = { Helv: font.ref };
-			if (op.png) {
+			// 順序:有字型就畫成向量輪廓(跟編輯畫面同一套字形),沒有就用網頁畫好的 PNG,都沒有才用 Helvetica
+			let encoded, paths;
+			try { paths = outlineText(op.text, op.fontSize, rect); } catch { /* 字型無法繪製時改用 PNG 後備。 */ }
+			if (!paths && !op.png) {
+				try {
+					for (const line of op.text.replace(/\r\n?/g, "\n").split("\n")) font.encodeText(line);
+					encoded = wrapLines(op.text, Math.max(0, rect[2] - rect[0] - 4), (line) => font.widthOfTextAtSize(line, op.fontSize)).map((line) => font.encodeText(line).toString());
+				} catch { /* 標準字型放不了的字保留在 /Contents。 */ }
+			}
+			if (encoded || paths) {
+				resources.ExtGState = { BG: { Type: "ExtGState", ca: 0.8 } };
+				commands.push(`q /BG gs 1 1 1 rg ${nums([rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]])} re f Q`);
+				commands.push(`0.5 w ${nums([rect[0] + 0.25, rect[1] + 0.25, rect[2] - rect[0] - 0.5, rect[3] - rect[1] - 0.5])} re S`);
+				if (encoded) {
+					commands.push("BT", `/Helv ${num(op.fontSize)} Tf`);
+					encoded.forEach((line, i) => commands.push(`1 0 0 1 ${num(rect[0] + 2)} ${num(rect[3] - 2 - op.fontSize * (1 + i * 1.2))} Tm ${line} Tj`));
+					commands.push("ET");
+				} else {
+					for (const path of paths) commands.push(path);
+					outlined = true;
+				}
+			} else if (op.png) {
 				const image = await doc.embedPng(op.png);
 				resources.XObject = { Im1: image.ref };
 				// 用空文字物件保留圖像外觀的字級與顏色。
 				commands.push("BT", `/Helv ${num(op.fontSize)} Tf`, "() Tj", "ET");
 				commands.push(`q ${nums([rect[2] - rect[0], 0, 0, rect[3] - rect[1], rect[0], rect[1]])} cm /Im1 Do Q`);
-			} else {
-				const lines = op.text.replace(/\r\n?/g, "\n").split("\n");
-				let encoded;
-				try { encoded = lines.map((line) => font.encodeText(line).toString()); } catch { /* 標準字型放不了的字保留在 /Contents。 */ }
-				if (encoded) {
-					commands.push("BT", `/Helv ${num(op.fontSize)} Tf`);
-					encoded.forEach((line, i) => commands.push(`1 0 0 1 ${num(rect[0] + 2)} ${num(rect[3] - 2 - op.fontSize * (1 + i * 1.2))} Tm ${line} Tj`));
-					commands.push("ET");
-				} else commands.push(`1 w ${nums([rect[0] + 0.5, rect[1] + 0.5, rect[2] - rect[0] - 1, rect[3] - rect[1] - 1])} re S`);
-			}
+			} else commands.push(`1 w ${nums([rect[0] + 0.5, rect[1] + 0.5, rect[2] - rect[0] - 1, rect[3] - rect[1] - 1])} re S`);
 		}
 		commands.push("Q");
-		const appearance = ctx.register(ctx.stream(commands.join("\n"), { Type: "XObject", Subtype: "Form", FormType: 1, BBox: rect, Matrix: [1, 0, 0, 1, 0, 0], Resources: resources }));
+		// 空文字物件保留外觀的字級與顏色，不新增可選取文字。
+		if (outlined) commands.push("BT", `/Helv ${num(op.fontSize)} Tf`, `${rgb} rg`, "ET");
+		const contents = commands.join("\n");
+		const dict = { Type: "XObject", Subtype: "Form", FormType: 1, BBox: rect, Matrix: [1, 0, 0, 1, 0, 0], Resources: resources };
+		const appearance = ctx.register(outlined ? ctx.flateStream(contents, dict) : ctx.stream(contents, dict));
 		annot.set(name("AP"), ctx.obj({ N: appearance }));
 	}
 	function resizeAppearance(annot, rect) {

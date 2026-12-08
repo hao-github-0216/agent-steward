@@ -806,6 +806,23 @@
 	const loadPdfjs = () => (pdfjsP ||= import(`${PDFJS}/pdf.min.mjs`).then((m) => { m.GlobalWorkerOptions.workerSrc = `${PDFJS}/pdf.worker.min.mjs`; return m; }).catch((e) => { pdfjsP = null; throw e; }));
 	let pdfLibP = null;
 	const loadPdfLib = () => (pdfLibP ||= import("https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.esm.min.js").catch((e) => { pdfLibP = null; throw e; }));
+	let fontkitP = null, cjkFontP = null;
+	const loadFontkit = () => (fontkitP ||= import("https://cdn.jsdelivr.net/npm/@pdf-lib/fontkit@1.1.1/+esm").then((m) => m.default).catch((e) => { fontkitP = null; throw e; }));
+	const CJK_FONT_URL = "https://fonts.gstatic.com/s/notosanstc/v40/-nFuOG829Oofr2wohFbTp9ifNAn722rq0MXz76Cy_Co.ttf";
+	function loadCjkFont() {
+		return cjkFontP ||= (async () => {
+			let cache;
+			try {
+				cache = await caches.open("steward-fonts");
+				const cached = await cache.match(CJK_FONT_URL);
+				if (cached?.ok) return cached.arrayBuffer();
+			} catch {}
+			const response = await fetch(CJK_FONT_URL);
+			if (!response.ok) throw new Error(`HTTP ${response.status}`);
+			try { await cache?.put(CJK_FONT_URL, response.clone()); } catch {}
+			return response.arrayBuffer();
+		})().catch((e) => { cjkFontP = null; throw e; });
+	}
 	let hitAnnotation, pdfEdit;
 	const PDF_COLORS = [[1, 0.85, 0], [0.2, 0.8, 0.3], [0.2, 0.5, 1], [1, 0.4, 0.7]];
 	const PDF_FONT_SIZES = [8, 10, 12, 14, 16, 18, 24, 32, 48];
@@ -1179,7 +1196,16 @@
 				await t.pdfReady;
 				if (!t.pdfBytes) throw new Error(tr("PDF 尚未載入完成"));
 				const [lib, annot] = await Promise.all([loadPdfLib(), import("./pdf-annot.js")]);
-				const bytes = await annot.applyAnnotations(lib, t.pdfBytes, t.pdfOps.slice());
+				const ops = t.pdfOps.slice();
+				let opts;
+				// 有文字框就載入字型(第一次下載後存在瀏覽器快取),文字畫成向量輪廓;載入失敗改用 PNG
+				if (ops.some((op) => typeof op.text === "string")) {
+					try {
+						const [fontkit, cjkFont] = await Promise.all([loadFontkit(), loadCjkFont()]);
+						opts = { fontkit, cjkFont };
+					} catch {}
+				}
+				const bytes = await annot.applyAnnotations(lib, t.pdfBytes, ops, opts);
 				const base = `/api/code/${t.pdfProject || cp()}`, path = encodeURIComponent(t.path);
 				let force = false;
 				for (;;) {
