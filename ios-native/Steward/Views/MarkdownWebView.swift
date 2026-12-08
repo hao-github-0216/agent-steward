@@ -49,11 +49,15 @@ struct MarkdownWebView: UIViewRepresentable {
     private func sync(_ c: Coordinator) {
         c.onTap = onTap
         c.onFallback = onFallback
+        c.project = project
+        c.path = path
+        c.isDemo = model.isDemo
         let model = model
         c.openFile = { model.openCode(.file($0)) }
     }
 
     static func dismantleUIView(_ v: WKWebView, coordinator: Coordinator) {
+        coordinator.saveCurrentScroll(v)
         v.configuration.userContentController.removeScriptMessageHandler(forName: "md")
         coordinator.timeout?.cancel()
     }
@@ -70,14 +74,53 @@ struct MarkdownWebView: UIViewRepresentable {
         var onFallback: () -> Void = {}
         var openFile: (String) -> Void = { _ in }
         var timeout: Task<Void, Never>?
+        var project = ""
+        var path = ""
+        var isDemo = false
         private var ready = false
+        private var restored = false
+        private weak var webView: WKWebView?
+
+        override init() {
+            super.init()
+            NotificationCenter.default.addObserver(self, selector: #selector(backgrounded), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        }
+
+        deinit { NotificationCenter.default.removeObserver(self) }
+
+        @objc private func backgrounded() {
+            if let webView { saveCurrentScroll(webView) }
+            ReadingPositions.shared.flush()
+        }
+
+        func saveCurrentScroll(_ view: WKWebView) {
+            guard restored else { return }
+            let scroll = view.scrollView
+            let zoom = max(scroll.zoomScale, 0.01)
+            let inset = scroll.adjustedContentInset
+            record(y: (scroll.contentOffset.y + inset.top) / zoom,
+                   height: scroll.contentSize.height / zoom,
+                   viewport: (scroll.bounds.height - inset.top - inset.bottom) / zoom)
+        }
+
+        private func record(y: Double, height: Double, viewport: Double) {
+            let maximum = max(0, height - viewport)
+            let y = min(maximum, max(0, y))
+            let position = ReadingPosition(kind: .markdown, fraction: maximum > 0 ? y / maximum : 0, y: y, contentHeight: height)
+            ReadingPositions.shared.save(position, project: project, path: path, isDemo: isDemo)
+            #if DEBUG
+            webView?.accessibilityValue = "scrollY=\(Int(y.rounded())); fraction=\(position.fraction)"
+            #endif
+        }
 
         func load(_ v: WKWebView, source: String, path: String) {
             self.source = source
+            webView = v
+            let position = ReadingPositions.shared.position(project: project, path: path, isDemo: isDemo)
             let dir = (path as NSString).deletingLastPathComponent
             let enc = dir.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
             let base = URL(string: "\(MarkdownWebView.scheme)://p/\(enc.isEmpty ? "" : enc + "/")")
-            v.loadHTMLString(MarkdownWebView.page(source), baseURL: base)
+            v.loadHTMLString(MarkdownWebView.page(source, position: position), baseURL: base)
             // 排版程式一直沒載好(網路很慢、被擋):改用原生的預覽
             timeout = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(12))
@@ -98,6 +141,13 @@ struct MarkdownWebView: UIViewRepresentable {
             case "ready":
                 ready = true
                 timeout?.cancel()
+            case "restored":
+                restored = true
+            case "scroll":
+                guard restored, let y = body["scrollY"] as? Double,
+                      let height = body["scrollHeight"] as? Double,
+                      let viewport = body["innerHeight"] as? Double else { return }
+                record(y: y, height: height, viewport: viewport)
             case "tap":
                 onTap()
             case "fallback":
@@ -211,8 +261,10 @@ extension MarkdownWebView {
     }
 
     /// 預覽頁:樣式照網頁的 .md-body(字型、顏色換成系統的),排版程式和版本跟網頁一樣
-    static func page(_ source: String) -> String {
-        """
+    static func page(_ source: String, position: ReadingPosition? = nil) -> String {
+        let positionJSON = position.flatMap { $0.kind == .markdown ? try? JSONEncoder().encode($0) : nil }
+            .map { String(decoding: $0, as: UTF8.self) } ?? "null"
+        return """
         <!doctype html>
         <html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=5">
@@ -244,6 +296,19 @@ extension MarkdownWebView {
         </head><body><article class="md-body" id="md"></article>
         <script>
         const post = (m) => window.webkit && window.webkit.messageHandlers.md.postMessage(m);
+        const initialReadingPosition = \(positionJSON);
+        let readingReady = false, scrollTimer = null, lastScrollReport = 0;
+        const scrollMetrics = () => ({ scrollY: window.scrollY, scrollHeight: document.documentElement.scrollHeight, innerHeight: window.innerHeight });
+        function reportScroll() {
+          if (!readingReady) return;
+          lastScrollReport = performance.now();
+          post({ type: "scroll", ...scrollMetrics() });
+        }
+        window.addEventListener("scroll", () => {
+          if (!readingReady || scrollTimer !== null) return;
+          const delay = Math.max(0, 300 - (performance.now() - lastScrollReport));
+          scrollTimer = setTimeout(() => { scrollTimer = null; reportScroll(); }, delay);
+        }, { passive: true });
         const KATEX = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist";
         let katexLoad = null;
         // 有數學式才載 KaTeX(跟網頁的 Notebook 同一個版本);載不到就顯示原文
@@ -343,10 +408,30 @@ extension MarkdownWebView {
               if (katex) katex.render(tex, el, { displayMode: display, throwOnError: false, output: "html" });
               else el.textContent = display ? `$$${tex}$$` : `$${tex}$`;
             }
-            renderMermaid(box, version, current);
+            const diagrams = renderMermaid(box, version, current);
             // 外面的連結、圖片照常;捲回原本的位置
             if (keepScroll) window.scrollTo(0, y);
             post({ type: "ready" });
+            if (!keepScroll) {
+              await diagrams;
+              await Promise.all([...box.querySelectorAll("img")].map((img) => img.complete ? Promise.resolve() : new Promise((done) => {
+                img.addEventListener("load", done, { once: true });
+                img.addEventListener("error", done, { once: true });
+              })));
+              await document.fonts.ready;
+              await new Promise((done) => setTimeout(done, 300));
+              if (!current()) return;
+              const saved = initialReadingPosition;
+              if (saved) {
+                const { scrollHeight, innerHeight } = scrollMetrics();
+                const maximum = Math.max(0, scrollHeight - innerHeight);
+                const sameHeight = saved.contentHeight > 0 && Math.abs(scrollHeight - saved.contentHeight) / saved.contentHeight < 0.05;
+                window.scrollTo(0, Math.min(maximum, Math.max(0, sameHeight ? saved.y : saved.fraction * maximum)));
+              }
+              readingReady = true;
+              post({ type: "restored" });
+            }
+            reportScroll();
           } catch (e) { if (current()) post({ type: "fallback" }); }
         }
         // 點一下(不是點連結、勾選框、也沒有選字):切換全螢幕

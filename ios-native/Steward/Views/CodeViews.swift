@@ -997,7 +997,8 @@ struct FileView: View {
                 HTMLPreviewView(project: project.id, path: path, reloadToken: previewReloadToken)
             } else if isMarkdown && showPreview {
                 if mdFallback {
-                    ScrollView { MarkdownText(f.content ?? "").padding() }.modifier(ReaderTap(fullScreen: fullScreen) { toggleFullScreen() })
+                    MarkdownFallbackView(project: project.id, path: path, source: f.content ?? "")
+                        .modifier(ReaderTap(fullScreen: fullScreen) { toggleFullScreen() })
                 } else {
                     // 跟網頁一樣的排版(表格、圖片、HTML、清單…);點連結照常、點其他地方切換全螢幕
                     MarkdownWebView(project: project.id, path: path, source: f.content ?? "", onTap: { toggleFullScreen() }, onFallback: { mdFallback = true })
@@ -1005,6 +1006,7 @@ struct FileView: View {
                 }
             } else {
                 CodeText(
+                    project: project.id, path: path,
                     text: f.content ?? "",
                     truncated: f.truncated.map { String(localized: "檔案太大,只顯示開頭和結尾各 \($0.shown) 行(共 \($0.total) 行)", bundle: AppLanguage.bundle) },
                     onMore: f.truncated == nil ? nil : { more += 2000; Task { await reloadFromDisk(note: nil) } },
@@ -1023,7 +1025,7 @@ struct FileView: View {
             } else { ProgressView() }
         case "pdf":
             if let pdfDocument {
-                PDFKitView(document: pdfDocument) { toggleFullScreen() }
+                PDFKitView(document: pdfDocument, project: project.id, path: path) { toggleFullScreen() }
                     .ignoresSafeArea(edges: fullScreen ? .all : .bottom)
                     .accessibilityAction(named: fullScreen ? String(localized: "結束全螢幕", bundle: AppLanguage.bundle) : String(localized: "全螢幕", bundle: AppLanguage.bundle)) { toggleFullScreen() }
             } else { ProgressView() }
@@ -1470,12 +1472,19 @@ struct FileView: View {
 /// 唯讀的程式碼:左邊行號、等寬字、可以左右捲(長行不折)。
 /// 尋找時符合的行標黃色、目前這個捲過去;點行號選行(再點另一個行號選一段範圍)
 struct CodeText: View {
+    @Environment(AppModel.self) private var model
+    let project: String
+    let path: String
     let text: String
     var truncated: String?
     var onMore: (() -> Void)?
     var find = ""
     var findIndex = 0
     var selection: Binding<ClosedRange<Int>?>?
+    @State private var topLine: Int?
+    @State private var horizontalOffset: CGFloat = 0
+    @State private var restoreX: CGFloat?
+    @State private var appeared = false
 
     /// 含有關鍵字的行(從 0 開始,不分大小寫)
     static func matches(_ lines: [String], _ q: String) -> [Int] {
@@ -1542,21 +1551,54 @@ struct CodeText: View {
                                 .id(i)
                             }
                         }
+                        .scrollTargetLayout()
                     }
                     .frame(width: max(contentWidth, geo.size.width - 24), alignment: .leading)
                     .padding(.vertical)
                     .padding(.horizontal, 12)
+                    .background {
+                        ReadingScrollObserver(restore: { scroll in
+                            guard appeared else { return false }
+                            if let restoreX {
+                                let x = min(max(0, restoreX), max(0, scroll.contentSize.width - scroll.bounds.width))
+                                scroll.setContentOffset(CGPoint(x: x, y: scroll.contentOffset.y), animated: false)
+                            }
+                            return true
+                        }, onChange: { scroll in
+                            horizontalOffset = max(0, scroll.contentOffset.x + scroll.adjustedContentInset.left)
+                        })
+                    }
                 }
+                .scrollPosition(id: $topLine, anchor: .topLeading)
                 .onChange(of: current) { _, c in
                     if let c { withAnimation { proxy.scrollTo(c, anchor: UnitPoint(x: 0, y: 0.35)) } }
                 }
                 .onAppear {
-                    if let current { proxy.scrollTo(current, anchor: UnitPoint(x: 0, y: 0.35)) }
-                    else if let sel, sel.lowerBound > 1 { proxy.scrollTo(sel.lowerBound - 1, anchor: UnitPoint(x: 0, y: 0.3)) }
+                    if let current {
+                        proxy.scrollTo(current, anchor: UnitPoint(x: 0, y: 0.35))
+                    } else if let sel {
+                        proxy.scrollTo(min(max(0, sel.lowerBound - 1), lines.count - 1), anchor: .topLeading)
+                    } else if let saved = ReadingPositions.shared.position(project: project, path: path, isDemo: model.isDemo), saved.kind == .text {
+                        let line = min(max(0, saved.line), lines.count - 1)
+                        restoreX = saved.x
+                        horizontalOffset = saved.x
+                        topLine = line
+                        proxy.scrollTo(line, anchor: .topLeading)
+                    }
+                    appeared = true
                 }
+                .onChange(of: topLine) { savePosition() }
+                .onChange(of: horizontalOffset) { savePosition() }
+                .onDisappear { savePosition(); appeared = false }
             }
         }
         .background(Color(.systemBackground))
+    }
+
+    private func savePosition() {
+        guard appeared else { return }
+        ReadingPositions.shared.save(ReadingPosition(kind: .text, line: topLine ?? 0, x: horizontalOffset),
+                                     project: project, path: path, isDemo: model.isDemo)
     }
 
     private func background(_ i: Int, sel: ClosedRange<Int>?, hit: Bool, current: Bool) -> Color {
@@ -1577,6 +1619,100 @@ struct CodeText: View {
             selection.wrappedValue = n...n
         }
         UISelectionFeedbackGenerator().selectionChanged()
+    }
+}
+
+/// 原生 Markdown 預覽依可捲動高度保存比例。
+private struct MarkdownFallbackView: View {
+    @Environment(AppModel.self) private var model
+    let project: String
+    let path: String
+    let source: String
+    @State private var appeared = false
+    @State private var saved: ReadingPosition?
+
+    var body: some View {
+        ScrollView {
+            MarkdownText(source).padding()
+                .background {
+                    ReadingScrollObserver(restore: { scroll in
+                        guard appeared else { return false }
+                        if let saved, saved.kind == .markdown {
+                            let viewport = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+                            let y = saved.markdownY(height: scroll.contentSize.height, viewport: viewport)
+                            scroll.setContentOffset(CGPoint(x: 0, y: y - scroll.adjustedContentInset.top), animated: false)
+                        }
+                        return true
+                    }, onChange: { scroll in
+                        guard appeared else { return }
+                        let height = scroll.contentSize.height
+                        let viewport = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+                        let maximum = max(0, height - viewport)
+                        let y = min(maximum, max(0, scroll.contentOffset.y + scroll.adjustedContentInset.top))
+                        ReadingPositions.shared.save(ReadingPosition(kind: .markdown, fraction: maximum > 0 ? y / maximum : 0,
+                                                                     y: y, contentHeight: height),
+                                                     project: project, path: path, isDemo: model.isDemo)
+                    })
+                }
+        }
+        .onAppear {
+            saved = ReadingPositions.shared.position(project: project, path: path, isDemo: model.isDemo)
+            appeared = true
+        }
+        .onDisappear { appeared = false }
+    }
+}
+
+/// 觀察 SwiftUI 捲動畫面的偏移，並在內容完成配置後還原一次。
+private struct ReadingScrollObserver: UIViewRepresentable {
+    var restore: (UIScrollView) -> Bool
+    var onChange: (UIScrollView) -> Void
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) {
+        view.restore = restore
+        view.onChange = onChange
+        view.refresh()
+    }
+
+    final class Probe: UIView {
+        var restore: (UIScrollView) -> Bool = { _ in false }
+        var onChange: (UIScrollView) -> Void = { _ in }
+        private weak var scroll: UIScrollView?
+        private var observations: [NSKeyValueObservation] = []
+        private var restored = false
+
+        override func didMoveToWindow() { super.didMoveToWindow(); refresh() }
+        override func layoutSubviews() { super.layoutSubviews(); refresh() }
+
+        func refresh() {
+            DispatchQueue.main.async { [weak self] in self?.connect() }
+        }
+
+        private func connect() {
+            guard window != nil else { return }
+            var ancestor = superview
+            while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+            guard let next = ancestor as? UIScrollView else { return }
+            if scroll !== next {
+                scroll = next
+                restored = false
+                observations = [
+                    next.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+                        MainActor.assumeIsolated { self?.refresh() }
+                    },
+                    next.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
+                        MainActor.assumeIsolated { self?.refresh() }
+                    },
+                    next.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+                        MainActor.assumeIsolated { self?.refresh() }
+                    }
+                ]
+            }
+            guard next.bounds.height > 0, next.contentSize.height > 0, next.contentSize.width > 0 else { return }
+            if !restored { restored = restore(next) }
+            if restored { onChange(next) }
+        }
     }
 }
 
@@ -1699,58 +1835,118 @@ final class ImageZoomView: UIScrollView, UIScrollViewDelegate {
 /// PDF:最小只能縮到最寬的那一頁剛好塞滿寬度(不會無限縮小);點一下切換全螢幕
 /// (等雙擊放大沒成立才算;點到連結、有選取文字時照 PDF 原本的行為)
 struct PDFKitView: UIViewRepresentable {
+    @Environment(AppModel.self) private var model
     let document: PDFDocument
+    let project: String
+    let path: String
     var onTap: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> FitPDFView {
+        let c = context.coordinator
+        sync(c)
         let v = FitPDFView()
         v.displayMode = .singlePageContinuous
         v.displayDirection = .vertical
         v.autoScales = false
+        v.preparePosition(ReadingPositions.shared.position(project: project, path: path, isDemo: model.isDemo))
         v.document = document
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
-        tap.delegate = context.coordinator
+        let tap = UITapGestureRecognizer(target: c, action: #selector(Coordinator.tapped))
+        tap.delegate = c
         v.addGestureRecognizer(tap)
-        context.coordinator.tap = tap
-        context.coordinator.pdfView = v
+        c.tap = tap
+        c.pdfView = v
+        v.onLayout = { [weak c] in c?.watchScroll(); c?.waitForDoubleTaps() }
+        v.onPositionChange = { [weak c] in c?.positionChanged() }
         return v
     }
 
     func updateUIView(_ v: FitPDFView, context: Context) {
-        context.coordinator.onTap = onTap
+        sync(context.coordinator)
         if v.document !== document {
-            let index = v.currentPage.flatMap { v.document?.index(for: $0) } ?? 0
+            let position = v.readingPosition
+            v.preparePosition(position)
             v.document = document
-            v.layoutIfNeeded()
-            if let page = document.page(at: min(index, document.pageCount - 1)) { v.go(to: page) }
+            v.setNeedsLayout()
         }
         context.coordinator.waitForDoubleTaps()
         context.coordinator.watchScroll()
     }
 
+    private func sync(_ c: Coordinator) {
+        c.onTap = onTap
+        c.project = project
+        c.path = path
+        c.isDemo = model.isDemo
+    }
+
+    static func dismantleUIView(_ v: FitPDFView, coordinator: Coordinator) {
+        coordinator.saveNow()
+        coordinator.pendingSave?.cancel()
+        v.onLayout = {}
+        v.onPositionChange = {}
+    }
+
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        weak var pdfView: PDFView?
+        weak var pdfView: FitPDFView?
         weak var tap: UITapGestureRecognizer?
         var onTap: () -> Void = {}
+        var project = ""
+        var path = ""
+        var isDemo = false
+        var pendingSave: DispatchWorkItem?
+        private var lastSave: CFTimeInterval = 0
         private var waited = Set<ObjectIdentifier>()
         /// PDF 內部捲動畫面最後一次移動的時間(剛捲完時的點一下是要停住慣性捲動,不切全螢幕)
         private var lastScrollAt: CFTimeInterval = 0
         private var offsetWatch: NSKeyValueObservation?
+        private weak var watchedScroll: UIScrollView?
+
+        override init() {
+            super.init()
+            NotificationCenter.default.addObserver(self, selector: #selector(backgrounded), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        }
+
+        deinit {
+            pendingSave?.cancel()
+            NotificationCenter.default.removeObserver(self)
+        }
 
         /// 盯著 PDF 內部的捲動畫面;PDF 換文件時可能換一個新的,每次更新都檢查
         func watchScroll() {
-            guard offsetWatch == nil, let v = pdfView else { return }
-            func find(_ view: UIView) -> UIScrollView? {
-                if let s = view as? UIScrollView { return s }
-                for sub in view.subviews { if let s = find(sub) { return s } }
-                return nil
-            }
-            guard let sv = find(v) else { return }
+            guard let v = pdfView, let sv = v.readingScrollView, watchedScroll !== sv else { return }
+            watchedScroll = sv
             offsetWatch = sv.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.lastScrollAt = CACurrentMediaTime() }
+                MainActor.assumeIsolated { self?.positionChanged() }
             }
+        }
+
+        func positionChanged() {
+            lastScrollAt = CACurrentMediaTime()
+            pdfView?.report()
+            guard pdfView?.readingPosition != nil, pendingSave == nil else { return }
+            let delay = max(0, 0.5 - (CACurrentMediaTime() - lastSave))
+            if delay == 0 {
+                saveNow()
+            } else {
+                let work = DispatchWorkItem { [weak self] in self?.saveNow() }
+                pendingSave = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            }
+        }
+
+        func saveNow() {
+            pendingSave?.cancel()
+            pendingSave = nil
+            guard let position = pdfView?.readingPosition else { return }
+            ReadingPositions.shared.save(position, project: project, path: path, isDemo: isDemo)
+            lastSave = CACurrentMediaTime()
+        }
+
+        @objc private func backgrounded() {
+            saveNow()
+            ReadingPositions.shared.flush()
         }
 
         @objc func tapped() { onTap() }
@@ -1791,24 +1987,94 @@ struct PDFKitView: UIViewRepresentable {
 final class FitPDFView: PDFView {
     /// 最寬的那一頁剛好塞滿寬度的縮放(最小只能縮到這裡)
     private var fitScale: CGFloat = 0
+    private var pendingPosition: ReadingPosition?
+    private var restoring = true
+    private var restoreQueued = false
+    var onLayout: () -> Void = {}
+    var onPositionChange: () -> Void = {}
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         accessibilityIdentifier = "pdf-view"
-        NotificationCenter.default.addObserver(self, selector: #selector(report), name: .PDFViewScaleChanged, object: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(scaleChanged), name: .PDFViewScaleChanged, object: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(report), name: .PDFViewPageChanged, object: self)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    var readingScrollView: UIScrollView? {
+        func find(_ view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView { return scroll }
+            for sub in view.subviews { if let scroll = find(sub) { return scroll } }
+            return nil
+        }
+        return find(self)
+    }
+
+    private var viewportOrigin: CGPoint {
+        CGPoint(x: bounds.minX + safeAreaInsets.left, y: bounds.minY + safeAreaInsets.top)
+    }
+
+    var readingPosition: ReadingPosition? {
+        guard !restoring, fitScale > 0, let document,
+              let page = page(for: viewportOrigin, nearest: true) else { return nil }
+        return ReadingPosition(kind: .pdf, page: document.index(for: page), point: convert(viewportOrigin, to: page), scale: scaleFactor / fitScale)
+    }
+
+    func preparePosition(_ position: ReadingPosition?) {
+        pendingPosition = position?.kind == .pdf ? position : nil
+        restoring = true
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         updateFit()
+        onLayout()
+        guard restoring, !restoreQueued, fitScale > 0, bounds.height > 1, let document, document.pageCount > 0 else { return }
+        restoreQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.restoreQueued = false
+            self.restorePosition()
+        }
     }
 
+    /// 塞滿寬度的縮放算好後，才還原頁面座標與相對縮放。
+    private func restorePosition() {
+        guard restoring, let document, document.pageCount > 0, fitScale > 0 else { return }
+        if let saved = pendingPosition,
+           let page = document.page(at: min(max(0, saved.page), document.pageCount - 1)) {
+            scaleFactor = min(maxScaleFactor, max(minScaleFactor, fitScale * saved.scale))
+            layoutDocumentView()
+            let box = page.bounds(for: displayBox)
+            let point = CGPoint(x: min(box.maxX, max(box.minX, saved.point.x)), y: min(box.maxY, max(box.minY, saved.point.y)))
+            go(to: PDFDestination(page: page, at: point))
+            layoutIfNeeded()
+            if let scroll = readingScrollView {
+                let actual = convert(point, from: page)
+                let inset = scroll.adjustedContentInset
+                let x = min(max(-inset.left, scroll.contentOffset.x + actual.x - viewportOrigin.x), max(-inset.left, scroll.contentSize.width - scroll.bounds.width + inset.right))
+                let y = min(max(-inset.top, scroll.contentOffset.y + actual.y - viewportOrigin.y), max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom))
+                scroll.setContentOffset(CGPoint(x: x, y: y), animated: false)
+            }
+        }
+        pendingPosition = nil
+        restoring = false
+        report()
+        onPositionChange()
+    }
+
+    @objc private func scaleChanged() { report(); onPositionChange() }
+
     /// 縮放(最寬的那頁塞滿寬度 = 100%):VoiceOver 和 UI 測試讀這個
-    @objc private func report() {
+    @objc func report() {
         guard fitScale > 0 else { return }
         accessibilityValue = String(localized: "縮放 \(Int((scaleFactor / fitScale * 100).rounded()))%", bundle: AppLanguage.bundle)
+        #if DEBUG
+        if let document, let page = page(for: viewportOrigin, nearest: true) {
+            accessibilityValue = (accessibilityValue ?? "") + "; page=\(document.index(for: page) + 1)"
+        }
+        #endif
     }
 
     private func updateFit() {

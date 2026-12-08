@@ -16,20 +16,29 @@ enum SettingsFixture {
     private static let pdfProjectID = "pdf-lock-fixture"
     private static var pdfData: Data = {
         let size = CGSize(width: 612, height: 792)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = true
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(origin: .zero, size: size))
+        return UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { context in
+            for page in 1...5 {
+                context.beginPage()
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                ("Reading PDF page \(page)" as NSString).draw(at: CGPoint(x: 36, y: 36),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 24), .foregroundColor: UIColor.black])
+                for line in 1...24 {
+                    ("Page \(page), reading row \(line)" as NSString).draw(at: CGPoint(x: 36, y: 90 + line * 24),
+                        withAttributes: [.font: UIFont.systemFont(ofSize: 16), .foregroundColor: UIColor.black])
+                }
+            }
         }
-        let document = PDFDocument()
-        guard let page = PDFPage(image: image) else { preconditionFailure("Fixture PDF page creation failed") }
-        document.insert(page, at: 0)
-        guard let data = document.dataRepresentation() else { preconditionFailure("Fixture PDF encoding failed") }
-        return data
     }()
     private static var pdfHash: String { SHA256.hash(data: pdfData).map { String(format: "%02x", $0) }.joined() }
+    private static let readingText = (1...500).map {
+        String(format: "Reading line %03d", $0) + " — " + String(repeating: "read horizontally ", count: 8)
+    }.joined(separator: "\n")
+    private static let readingMarkdown = "Reading first paragraph.\n\n" + (1...60).map { section in
+        let title = section == 30 ? "Reading middle heading" : "Reading section \(section)"
+        let paragraphs = (1...3).map { "Paragraph \(section).\($0). " + String(repeating: "A long document remembers where you were reading. ", count: 3) }
+        return "## \(title)\n\n" + paragraphs.joined(separator: "\n\n")
+    }.joined(separator: "\n\n")
 
     // 只有明確開啟 PDF 測試專案時，才在看板和目前專案加入它。
     private static var pdfProjectEnabled: Bool {
@@ -71,15 +80,26 @@ enum SettingsFixture {
         switch (method, operation) {
         case ("GET", "tree"):
             let entries: [[String: Any]] = (pdfQuery(request, "dir") ?? "").isEmpty
-                ? [["name": "notes.pdf", "rel": "notes.pdf", "type": "file", "size": pdfData.count]] : []
+                ? [["name": "notes.pdf", "rel": "notes.pdf", "type": "file", "size": pdfData.count],
+                   ["name": "reading.txt", "rel": "reading.txt", "type": "file", "size": readingText.utf8.count],
+                   ["name": "reading.md", "rel": "reading.md", "type": "file", "size": readingMarkdown.utf8.count]] : []
             return (200, ["entries": entries])
         case ("GET", "file") where pdfQuery(request, "path") == "notes.pdf":
             return (200, ["path": "notes.pdf", "name": "notes.pdf", "kind": "pdf", "size": pdfData.count, "hash": pdfHash, "readonly": false, "fromTex": false])
+        case ("GET", "file") where ["reading.txt", "reading.md"].contains(pdfQuery(request, "path") ?? ""):
+            let name = pdfQuery(request, "path") ?? "reading.txt"
+            let content = name == "reading.txt" ? readingText : readingMarkdown
+            return (200, ["path": name, "name": name, "kind": "text", "content": content,
+                          "size": content.utf8.count, "hash": "reading-\(name)-1", "readonly": true])
         case ("POST", "stamps"):
             let input = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let paths = input?["paths"] as? [String] ?? []
             var stamps: [String: Any] = [:]
-            for path in paths { stamps[path] = path == "notes.pdf" ? ["hash": pdfHash] : ["gone": true] }
+            for path in paths {
+                if path == "notes.pdf" { stamps[path] = ["hash": pdfHash] }
+                else if ["reading.txt", "reading.md"].contains(path) { stamps[path] = ["hash": "reading-\(path)-1"] }
+                else { stamps[path] = ["gone": true] }
+            }
             return (200, stamps)
         case ("PUT", "pdf") where pdfQuery(request, "path") == "notes.pdf":
             if UserDefaults.standard.bool(forKey: "settingsFixtureFailure") { return (500, ["error": "fixture-write-failed"]) }
