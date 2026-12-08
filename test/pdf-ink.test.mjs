@@ -74,7 +74,8 @@ function appearance(annotation) {
 }
 
 function preserved(annotation) {
-	return Object.fromEntries(annotation.entries().filter(([key]) => !["/AP", "/StewardVector"].includes(key.toString()))
+	// Apple 標示會比對標註本身的欄位：除了外觀(AP),其他欄位一個都不能多、不能少、不能變
+	return Object.fromEntries(annotation.entries().filter(([key]) => key.toString() !== "/AP")
 		.map(([key, value]) => [key.toString(), Buffer.from(value.toString())]));
 }
 
@@ -95,8 +96,9 @@ test("replaces image appearance with a compressed vector Form and preserves all 
 	const { annotation } = await annotationAt(result.bytes);
 	assert.deepEqual(preserved(annotation), preserved(before.annotation));
 	assert.deepEqual(annotation.lookup(name("Rect"), PDFArray).asArray().map((v) => v.asNumber()), rect);
-	assert.equal(annotation.lookup(name("StewardVector"), PDFString).decodeText(), akHash);
+	assert.equal(annotation.has(name("StewardVector")), false);
 	const { form, content } = appearance(annotation);
+	assert.equal(form.dict.lookup(name("StewardVector"), PDFString).decodeText(), akHash);
 	assert.equal(form.dict.lookup(name("Subtype")), name("Form"));
 	assert.equal(form.dict.lookup(name("Filter")), name("FlateDecode"));
 	assert.deepEqual(form.dict.lookup(name("BBox"), PDFArray).asArray().map((v) => v.asNumber()), rect);
@@ -106,6 +108,25 @@ test("replaces image appearance with a compressed vector Form and preserves all 
 	assert.match(content, /0\.1 0\.2 0\.3 RG\n2\.5 w\n40 50 m\n75 95 l\n180 150 l\nS\n/);
 	assert.doesNotMatch(content, /\bDo\b|\/Image/);
 	assert.deepEqual(await listInkStamps(result.bytes), { items: [], legacyText: 0 });
+});
+
+test("moves the old annotation-level marker into the appearance so Apple Markup can edit the ink again", async () => {
+	const { bytes, refs } = await fixture([{ marker: akHash }, {}]);
+	const before = await annotationAt(bytes);
+	const result = await vectorizeInkStamps(bytes, []);
+	assert.equal(result.replaced, 1);
+	const { annotation } = await annotationAt(result.bytes);
+	assert.equal(annotation.has(name("StewardVector")), false);
+	const beforeFields = preserved(before.annotation);
+	delete beforeFields["/StewardVector"];
+	assert.deepEqual(preserved(annotation), beforeFields);
+	assert.equal(appearance(annotation).form.dict.lookup(name("StewardVector"), PDFString).decodeText(), akHash);
+	// 搬完仍算已轉換，只剩沒轉過的那一個
+	assert.deepEqual((await listInkStamps(result.bytes)).items.map((v) => v.ref), [refs[1]]);
+	// 再跑一次沒有東西要搬，不重寫檔案
+	const again = await vectorizeInkStamps(result.bytes, []);
+	assert.equal(again.replaced, 0);
+	assert.equal(again.bytes, result.bytes);
 });
 
 test("skips stale hashes, missing references and references that are no longer Stamp", async () => {

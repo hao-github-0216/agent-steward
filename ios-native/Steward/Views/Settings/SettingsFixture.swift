@@ -83,6 +83,7 @@ enum SettingsFixture {
         let state: [String: Any] = [
             "valid": snapshot != nil, "image": snapshot?.image ?? false, "stroke": snapshot?.stroke ?? false,
             "akPreserved": snapshot?.ak == PDFInkFixture.ak, "rectPreserved": snapshot?.rect == PDFInkFixture.rect,
+            "markerOnAnnotation": snapshot?.markerOnAnnotation ?? false,
             "marker": snapshot?.marker == snapshot?.akHash && snapshot != nil,
             "pending": snapshot.map { $0.marker == $0.akHash ? 0 : 1 } ?? -1,
             "get": inkGets, "post": inkPosts, "replaced": inkReplaced, "rawAfterInk": rawAfterInk
@@ -416,13 +417,14 @@ private enum PDFInkFixture {
             content = lines.joined(separator: "\n") + "\n"
             resources = "/ExtGState << \(states.joined(separator: " ")) >>"
         }
+        // 跟管家一樣把記號放在外觀裡;標註本身多了欄位,Apple 標示就不能再編輯手寫
         let marker = vector.map { " /StewardVector (\($0.akHash))" } ?? ""
         let objects: [Data] = [
             Data("<< /Type /Catalog /Pages 2 0 R >>".utf8),
             Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8),
             Data("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 240] /Resources << >> /Annots [4 0 R] /Contents 7 0 R >>".utf8),
-            Data("<< /Type /Annot /Subtype /Stamp /Rect [40 60 280 180] /F 4 /T (Synthetic fixture) /M (D:20260101000000Z) /AP << /N 5 0 R >> /AAPL:AKExtras << /AAPL:AKAnnotationV2 (\(ak)) >>\(marker) >>".utf8),
-            stream("/Type /XObject /Subtype /Form /BBox [40 60 280 180] /Matrix [1 0 0 1 0 0] /Resources << \(resources) >>", Data(content.utf8)),
+            Data("<< /Type /Annot /Subtype /Stamp /Rect [40 60 280 180] /F 4 /T (Synthetic fixture) /M (D:20260101000000Z) /AP << /N 5 0 R >> /AAPL:AKExtras << /AAPL:AKAnnotationV2 (\(ak)) >> >>".utf8),
+            stream("/Type /XObject /Subtype /Form /BBox [40 60 280 180] /Matrix [1 0 0 1 0 0] /Resources << \(resources) >>\(marker)", Data(content.utf8)),
             stream("/Type /XObject /Subtype /Image /Width 24 /Height 12 /BitsPerComponent 8 /ColorSpace /DeviceRGB", raster),
             stream("", Data())
         ]
@@ -443,6 +445,8 @@ private enum PDFInkFixture {
         var ak: String
         var rect: [Double]
         var marker: String?
+        /// 標註本身有沒有 StewardVector(有的話 Apple 標示會把手寫當成圖片)
+        var markerOnAnnotation: Bool
         var image: Bool
         var stroke: Bool
         var akHash: String { SHA256.hash(data: Data(ak.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16).description }
@@ -483,7 +487,8 @@ private enum PDFInkFixture {
             && xobjects.map { CGPDFDictionaryGetStream($0, "Im0", &image) } == true
         var format = CGPDFDataFormat.raw
         let content = CGPDFStreamCopyData(form, &format).map { String(decoding: $0 as Data, as: UTF8.self) } ?? ""
-        return Snapshot(ak: ak, rect: rect, marker: string(annotation, "StewardVector"), image: hasImage,
+        let formMarker = CGPDFStreamGetDictionary(form).flatMap { string($0, "StewardVector") }
+        return Snapshot(ak: ak, rect: rect, marker: formMarker, markerOnAnnotation: string(annotation, "StewardVector") != nil, image: hasImage,
                         stroke: content.split(whereSeparator: { $0.isWhitespace }).contains("S"))
     }
 }

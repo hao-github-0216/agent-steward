@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as PDFLib from "pdf-lib";
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFObjectCopier, PDFRawStream, PDFRef, PDFString } from "pdf-lib";
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFObjectCopier, PDFRawStream, PDFRef, PDFStream, PDFString } from "pdf-lib";
 import { applyAnnotations } from "../web/pdf-annot.js";
 
 export interface InkStamp {
@@ -33,6 +33,15 @@ const name = PDFName.of;
 const hash = (ak: string) => createHash("sha256").update(ak).digest("hex").slice(0, 16);
 // AKAnnotationV2 可能長達數十萬字;pdf-lib 的 decodeText 會用展開參數轉字串而爆堆疊,所以直接取位元組
 const text = (value: unknown): string | undefined => value instanceof PDFString || value instanceof PDFHexString ? Buffer.from(value.asBytes()).toString("latin1") : undefined;
+
+// 已轉成向量的記號放在外觀(AP /N)的 Form XObject 裡。Apple 標示會比對標註本身的欄位，
+// 多了不認識的欄位就把手寫當成圖片、不能再編輯，所以記號不能放在標註上。
+const appearance = (annotation: PDFDict) => {
+	const ap = annotation.lookup(name("AP"));
+	const normal = ap instanceof PDFDict ? ap.lookup(name("N")) : undefined;
+	return normal instanceof PDFStream ? normal : undefined;
+};
+const vectorMarker = (annotation: PDFDict) => text(appearance(annotation)?.dict.lookup(name("StewardVector"))) ?? text(annotation.lookup(name("StewardVector")));
 
 function stamps(doc: PDFDocument): { item: InkStamp; annotation: PDFDict }[] {
 	const result: { item: InkStamp; annotation: PDFDict }[] = [];
@@ -89,7 +98,7 @@ function legacyAnnotations(doc: PDFDocument) {
 export async function listInkStamps(bytes: Uint8Array): Promise<{ items: InkStamp[]; legacyText: number }> {
 	const doc = await PDFDocument.load(bytes, { updateMetadata: false });
 	return {
-		items: stamps(doc).filter(({ item, annotation }) => text(annotation.lookup(name("StewardVector"))) !== item.akHash).map(({ item }) => item),
+		items: stamps(doc).filter(({ item, annotation }) => vectorMarker(annotation) !== item.akHash).map(({ item }) => item),
 		legacyText: legacyAnnotations(doc).length,
 	};
 }
@@ -178,13 +187,23 @@ function path(points: number[]): string {
 
 export async function vectorizeInkStamps(bytes: Uint8Array, items: InkVectorItem[]): Promise<{ bytes: Uint8Array; replaced: number }> {
 	const doc = await PDFDocument.load(bytes, { updateMetadata: false });
-	const byRef = new Map(stamps(doc).map((stamp) => [stamp.item.ref, stamp]));
+	const all = stamps(doc);
+	const byRef = new Map(all.map((stamp) => [stamp.item.ref, stamp]));
 	let replaced = 0;
+	// 舊版把記號寫在標註本身，Apple 標示因此不能再編輯：搬進外觀裡
+	for (const { annotation } of all) {
+		const legacy = annotation.lookup(name("StewardVector"));
+		if (legacy === undefined) continue;
+		const form = appearance(annotation);
+		if (form && text(legacy)) form.dict.set(name("StewardVector"), PDFString.of(text(legacy)!));
+		annotation.delete(name("StewardVector"));
+		replaced++;
+	}
 	for (const item of items) {
 		const stamp = byRef.get(item?.ref);
 		if (!stamp || stamp.item.akHash !== item.akHash || !validItem(item)) continue;
 		const { annotation } = stamp;
-		if (text(annotation.lookup(name("StewardVector"))) === item.akHash) continue;
+		if (vectorMarker(annotation) === item.akHash) continue;
 		const states = doc.context.obj({});
 		const alphas = new Map<number, string>();
 		const commands = ["1 J 1 j"];
@@ -206,10 +225,9 @@ export async function vectorizeInkStamps(bytes: Uint8Array, items: InkVectorItem
 		}
 		const form = doc.context.flateStream(commands.join("\n") + "\n", {
 			Type: "XObject", Subtype: "Form", FormType: 1, BBox: stamp.item.rect, Matrix: [1, 0, 0, 1, 0, 0],
-			Resources: alphas.size ? { ExtGState: states } : {},
+			Resources: alphas.size ? { ExtGState: states } : {}, StewardVector: PDFString.of(item.akHash),
 		});
 		annotation.set(name("AP"), doc.context.obj({ N: doc.context.register(form) }));
-		annotation.set(name("StewardVector"), PDFString.of(item.akHash));
 		replaced++;
 	}
 	return { bytes: replaced ? await doc.save() : bytes, replaced };

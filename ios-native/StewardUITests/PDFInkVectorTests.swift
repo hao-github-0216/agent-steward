@@ -90,6 +90,8 @@ final class PDFInkVectorTests: XCTestCase {
     private func assertPreserved(_ state: [String: Any]) {
         XCTAssertEqual(state["valid"] as? Bool, true)
         XCTAssertEqual(state["akPreserved"] as? Bool, true)
+        // 標註本身不能多出欄位，否則 Apple 標示會把手寫當成圖片、不能再編輯
+        XCTAssertEqual(state["markerOnAnnotation"] as? Bool, false)
         XCTAssertEqual(state["rectPreserved"] as? Bool, true)
     }
 
