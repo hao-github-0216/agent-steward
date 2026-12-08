@@ -90,39 +90,127 @@ struct StewardApp: App {
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
-    @State private var connectedOnce = false
+    @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack {
-            // 第一次解鎖後才建立分頁，後續鎖定時保留分頁狀態。
-            if connectedOnce || model.phase == .ready { AppShell() }
-            if model.phase != .ready {
-                Group {
-                    switch model.phase {
-                    case .setup:
-                        SetupView()
-                    case .checking:
-                        VStack(spacing: 14) {
-                            CatLogo().frame(width: 72, height: 72)
-                            ProgressView("連線到管家…")
-                        }
-                    case .needPassword(let why):
-                        LoginView(reason: why)
-                    case .locked:
-                        LockView()
-                    case .offline(let why):
-                        OfflineView(reason: why)
-                    case .ready:
-                        EmptyView()
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(.systemBackground).ignoresSafeArea())
-                .accessibilityAddTraits(.isModal)
+            // 連線成功後保留分頁，重設連線或回到設定時移除。
+            if model.keepsContent { AppShell() }
+            if !model.hasShownContent && model.phase != .ready {
+                AppConnectionOverlay()
             }
         }
-        .onChange(of: model.phase) { _, phase in
-            if phase == .ready { connectedOnce = true }
+        .background {
+            AppLockWindow(model: model, locale: locale, scenePhase: scenePhase, colorScheme: colorScheme,
+                          shown: model.keepsContent && model.phase != .ready)
+                .frame(width: 0, height: 0)
+        }
+    }
+}
+
+private struct AppConnectionOverlay: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Group {
+            switch model.phase {
+            case .setup:
+                SetupView()
+            case .checking:
+                VStack(spacing: 14) {
+                    CatLogo().frame(width: 72, height: 72)
+                    ProgressView("連線到管家…")
+                }
+            case .needPassword(let why):
+                LoginView(reason: why)
+            case .locked:
+                LockView()
+            case .offline(let why):
+                OfflineView(reason: why)
+            case .ready:
+                EmptyView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .accessibilityAddTraits(.isModal)
+    }
+}
+
+/// 以可互動的獨立視窗覆蓋已開啟的表單，保留底層的檔案與標註畫面。
+private struct AppLockWindow: UIViewRepresentable {
+    let model: AppModel
+    let locale: Locale
+    let scenePhase: ScenePhase
+    let colorScheme: ColorScheme
+    let shown: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> AnchorView { AnchorView() }
+
+    func updateUIView(_ view: AnchorView, context: Context) {
+        let root = AnyView(AppConnectionOverlay()
+            .environment(model)
+            .environment(\.locale, locale)
+            .environment(\.scenePhase, scenePhase)
+            .environment(\.colorScheme, colorScheme)
+            .tint(Theme.accent))
+        let coordinator = context.coordinator
+        view.onWindowChange = { [weak view] in
+            guard let view else { return }
+            coordinator.update(anchor: view, root: root, shown: shown)
+        }
+        coordinator.update(anchor: view, root: root, shown: shown)
+    }
+
+    static func dismantleUIView(_ view: AnchorView, coordinator: Coordinator) {
+        view.onWindowChange = nil
+        coordinator.hide()
+    }
+
+    final class AnchorView: UIView {
+        var onWindowChange: (() -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onWindowChange?()
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        private var window: UIWindow?
+        private var host: UIHostingController<AnyView>?
+        private weak var previousKeyWindow: UIWindow?
+
+        func update(anchor: UIView, root: AnyView, shown: Bool) {
+            guard shown, let scene = anchor.window?.windowScene else { hide(); return }
+            if let host {
+                host.rootView = root
+                return
+            }
+            previousKeyWindow = scene.windows.first(where: \.isKeyWindow) ?? anchor.window
+            let host = UIHostingController(rootView: root)
+            let window = UIWindow(windowScene: scene)
+            window.windowLevel = .alert
+            window.rootViewController = host
+            window.isUserInteractionEnabled = true
+            self.host = host
+            self.window = window
+            window.makeKeyAndVisible()
+        }
+
+        func hide() {
+            guard let window else { return }
+            window.isHidden = true
+            window.rootViewController = nil
+            self.window = nil
+            host = nil
+            if let previousKeyWindow, !previousKeyWindow.isHidden { previousKeyWindow.makeKey() }
+            previousKeyWindow = nil
         }
     }
 }

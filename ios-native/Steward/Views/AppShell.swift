@@ -264,7 +264,7 @@ struct WebModeTab: View {
                 if model.isDemo {
                     DemoWebUnavailableView()
                         .overlay { BallLayer() }
-                } else if model.current != nil && model.phase == .ready {
+                } else if model.current != nil && model.keepsContent {
                     WebContainer(token: attachToken)
                         .overlay { BallLayer() }
                 } else {

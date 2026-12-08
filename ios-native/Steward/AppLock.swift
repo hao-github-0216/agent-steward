@@ -92,7 +92,12 @@ final class AppLock {
     func shouldLock(now: Date = .now) -> Bool {
         guard enabled, !isDemo else { return false }
         if !unlockedOnce { return true }
-        return backgroundAt.map { now.timeIntervalSince($0) > 60 } ?? false
+        var lockAfterSeconds: TimeInterval = 60
+        #if DEBUG
+        let override = defaults.double(forKey: "lockAfterSeconds")
+        if override > 0 { lockAfterSeconds = override }
+        #endif
+        return backgroundAt.map { now.timeIntervalSince($0) > lockAfterSeconds } ?? false
     }
 
     func didEnterBackground(now: Date = .now) {

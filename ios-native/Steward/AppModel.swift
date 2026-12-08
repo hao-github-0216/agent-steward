@@ -71,7 +71,14 @@ final class AppModel {
     private(set) var isDemo = UserDefaults.standard.bool(forKey: "isDemo") {
         didSet { UserDefaults.standard.set(isDemo, forKey: "isDemo") }
     }
-    var phase: Phase = .setup
+    var phase: Phase = .setup {
+        didSet {
+            if phase == .ready { hasShownContent = true }
+            else if phase == .setup { hasShownContent = false }
+        }
+    }
+    private(set) var hasShownContent = false
+    var keepsContent: Bool { phase == .ready || (hasShownContent && phase != .setup) }
     let appLock = AppLock()
     var lockError: String?
     private(set) var unlocking = false
@@ -211,6 +218,7 @@ final class AppModel {
         #endif
         if isDemo { server = DemoData.baseURL; currentProjectId = DemoData.projectID }
         phase = terminalKeysFixture ? .ready : (server == nil ? .setup : .checking)
+        hasShownContent = phase == .ready
         appLock.isDemo = isDemo
         APIActivity.shared.update(active: UIApplication.shared.applicationState == .active)
         web = WebStore(model: self)
@@ -369,6 +377,7 @@ final class AppModel {
     }
 
     private func resetConnectionState() {
+        hasShownContent = false
         connectionRevision += 1
         appLock.reset()
         autoUnlockPending = false

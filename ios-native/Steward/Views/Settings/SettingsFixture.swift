@@ -1,5 +1,7 @@
 #if DEBUG
+import CryptoKit
 import Foundation
+import PDFKit
 import SwiftUI
 
 /// UI 測試只攔截保留的假主機，不建立伺服器或轉送請求。
@@ -11,6 +13,82 @@ enum SettingsFixture {
     private static var receipt = String(localized: "尚無 PUT", bundle: AppLanguage.bundle)
     private static var retiredCalls = 0
     private static var returnedLockedBoard = false
+    private static let pdfProjectID = "pdf-lock-fixture"
+    private static var pdfData: Data = {
+        let size = CGSize(width: 612, height: 792)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        let document = PDFDocument()
+        guard let page = PDFPage(image: image) else { preconditionFailure("Fixture PDF page creation failed") }
+        document.insert(page, at: 0)
+        guard let data = document.dataRepresentation() else { preconditionFailure("Fixture PDF encoding failed") }
+        return data
+    }()
+    private static var pdfHash: String { SHA256.hash(data: pdfData).map { String(format: "%02x", $0) }.joined() }
+
+    // 只有明確開啟 PDF 測試專案時，才在看板和目前專案加入它。
+    private static var pdfProjectEnabled: Bool {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-openURL"), index + 1 < arguments.count,
+              let url = URL(string: arguments[index + 1]) else { return false }
+        return url.scheme == "agentsteward" && url.host == "project" && url.pathComponents.dropFirst().first == pdfProjectID
+    }
+
+    private static func pdfQuery(_ request: URLRequest, _ name: String) -> String? {
+        request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+            .queryItems?.first { $0.name == name }?.value
+    }
+
+    static func rawPDF(for request: URLRequest) -> Data? {
+        guard request.httpMethod == "GET", request.url?.path == "/api/code/\(pdfProjectID)/raw",
+              pdfQuery(request, "path") == "notes.pdf" else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return pdfData
+    }
+
+    private static func pdfResponse(for request: URLRequest, body: Data?) -> (Int, [String: Any])? {
+        let path = request.url?.path ?? ""
+        let method = request.httpMethod ?? "GET"
+        if pdfProjectEnabled {
+            switch (method, path) {
+            case ("GET", "/api/board"):
+                return (200, ["projects": [["id": pdfProjectID, "name": pdfProjectID, "root": "/fixture/\(pdfProjectID)", "kind": "project", "status": "active"]], "cards": [], "spaceInfo": [:]])
+            case ("GET", "/api/current"): return (200, ["project": pdfProjectID, "source": "fixture"])
+            case ("PUT", "/api/current"): return (200, ["ok": true])
+            default: break
+            }
+        }
+        guard path.hasPrefix("/api/code/\(pdfProjectID)/") else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        let operation = String(path.dropFirst("/api/code/\(pdfProjectID)/".count))
+        switch (method, operation) {
+        case ("GET", "tree"):
+            let entries: [[String: Any]] = (pdfQuery(request, "dir") ?? "").isEmpty
+                ? [["name": "notes.pdf", "rel": "notes.pdf", "type": "file", "size": pdfData.count]] : []
+            return (200, ["entries": entries])
+        case ("GET", "file") where pdfQuery(request, "path") == "notes.pdf":
+            return (200, ["path": "notes.pdf", "name": "notes.pdf", "kind": "pdf", "size": pdfData.count, "hash": pdfHash, "readonly": false, "fromTex": false])
+        case ("POST", "stamps"):
+            let input = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let paths = input?["paths"] as? [String] ?? []
+            var stamps: [String: Any] = [:]
+            for path in paths { stamps[path] = path == "notes.pdf" ? ["hash": pdfHash] : ["gone": true] }
+            return (200, stamps)
+        case ("PUT", "pdf") where pdfQuery(request, "path") == "notes.pdf":
+            if UserDefaults.standard.bool(forKey: "settingsFixtureFailure") { return (500, ["error": "fixture-write-failed"]) }
+            guard let body, PDFDocument(data: body) != nil else { return (400, ["error": "invalid-pdf"]) }
+            pdfData = body
+            return (200, ["hash": pdfHash])
+        default: return nil
+        }
+    }
     private static let sample = SettingsSample(
         desktop: !UserDefaults.standard.bool(forKey: "settingsFixtureNoDesktop"),
         failingWrites: UserDefaults.standard.bool(forKey: "settingsFixtureFailure"),
@@ -99,6 +177,7 @@ enum SettingsFixture {
             lock.unlock()
             DispatchQueue.main.async { NotificationCenter.default.post(name: didChange, object: nil) }
         }
+        if let response = pdfResponse(for: request, body: body) { return response }
         let response = sample.response(for: request, body: body)
         if path.hasPrefix("/api/auth/device/") || path.hasPrefix("/api/auth/credentials/") {
             DispatchQueue.main.async { NotificationCenter.default.post(name: didChange, object: nil) }
@@ -126,14 +205,28 @@ final class SettingsFixtureProtocol: URLProtocol {
             }
             data = body
         }
-        let (code, object) = SettingsFixture.response(for: request, body: data)
+        let code: Int
+        let body: Data
+        let contentType: String
+        if let pdf = SettingsFixture.rawPDF(for: request) {
+            code = 200
+            body = pdf
+            contentType = "application/pdf"
+        } else {
+            let (status, object) = SettingsFixture.response(for: request, body: data)
+            code = status
+            guard let json = try? JSONSerialization.data(withJSONObject: object) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return
+            }
+            body = json
+            contentType = "application/json"
+        }
         if code == 200, request.httpMethod == "POST",
            ["/api/auth/login", "/api/auth/device/login"].contains(request.url?.path ?? "") {
             SettingsFixture.saveSessionCookie()
         }
         guard let url = request.url,
-              let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"]),
-              let body = try? JSONSerialization.data(withJSONObject: object) else {
+              let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": contentType]) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

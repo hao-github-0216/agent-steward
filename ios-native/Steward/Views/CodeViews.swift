@@ -171,7 +171,7 @@ struct CodeDestination: View {
     let route: CodeRoute
 
     var body: some View {
-        if model.phase == .ready, let p = model.current {
+        if model.keepsContent, let p = model.current {
             Group {
             switch route {
             case .folder(let dir):
@@ -250,7 +250,7 @@ struct CompactCodeLayout: View {
         @Bindable var model = model
         NavigationStack(path: $model.codePath) {
             Group {
-                if model.phase == .ready, let p = model.current {
+                if model.keepsContent, let p = model.current {
                     CodeHome(project: p).id(p.id)
                 } else {
                     ContentUnavailableView("還沒有專案", systemImage: "tray")
@@ -277,7 +277,7 @@ struct RegularCodeLayout: View {
             let sidebarVisible = showSidebar && !model.isReaderFullScreen
             HStack(spacing: 0) {
                 Group {
-                    if model.phase == .ready, let p = model.current {
+                    if model.keepsContent, let p = model.current {
                         CodeSidebarNavigation(project: p).id(p.id)
                     } else {
                         ContentUnavailableView("還沒有專案", systemImage: "tray")
@@ -291,7 +291,7 @@ struct RegularCodeLayout: View {
                 .accessibilityHidden(!sidebarVisible)
                 if sidebarVisible { Divider() }
                 Group {
-                    if model.phase == .ready, let p = model.current {
+                    if model.keepsContent, let p = model.current {
                         EditorArea(project: p).id(p.id)
                     } else {
                         ContentUnavailableView("還沒有專案", systemImage: "tray")
@@ -415,6 +415,7 @@ struct FolderView: View {
             let q = query.trimmingCharacters(in: .whitespaces)
             guard !q.isEmpty else { results = []; return }
             try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, model.phase == .ready else { return }
             results = (try? await model.api?.findFiles(project: project.id, query: q)) ?? []
         }
         .task(id: model.showHiddenFiles) { await load() }
@@ -540,11 +541,12 @@ struct FolderView: View {
     }
 
     private func startUpload(to base: String, _ gather: () async -> [UploadItem]) async {
-        guard let api = model.api else { return }
+        guard !Task.isCancelled, model.phase == .ready, let api = model.api else { return }
         guard !model.uploads.running else { model.uploads.notice(String(localized: "還有檔案在上傳,等它傳完", bundle: AppLanguage.bundle)); return }
         let items = await gather()
+        guard !Task.isCancelled, model.phase == .ready else { return }
         let pid = project.id
-        await model.uploads.upload(items, to: base, project: pid, api: api) { model.currentProjectId == pid }
+        await model.uploads.upload(items, to: base, project: pid, api: api) { model.phase == .ready && model.currentProjectId == pid }
     }
 
     @ViewBuilder
@@ -597,6 +599,7 @@ struct FolderView: View {
     }
 
     private func load() async {
+        guard !Task.isCancelled, model.phase == .ready else { return }
         do {
             entries = try await model.api?.tree(project: project.id, dir: dir, hidden: model.showHiddenFiles)
             error = nil
@@ -1248,8 +1251,8 @@ struct FileView: View {
         guard !editing else { return }
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled, !editing, !markup.blocksReload, model.mode == .code, let api = model.api, let f = file, ["text", "image", "pdf", "office"].contains(f.kind) else { continue }
-            guard let st = try? await api.stamps(project: project.id, paths: [path])[path], !editing, !markup.blocksReload else { continue }
+            guard !Task.isCancelled, model.phase == .ready, !editing, !markup.blocksReload, model.mode == .code, let api = model.api, let f = file, ["text", "image", "pdf", "office"].contains(f.kind) else { continue }
+            guard let st = try? await api.stamps(project: project.id, paths: [path])[path], !Task.isCancelled, model.phase == .ready, !editing, !markup.blocksReload else { continue }
             if st.gone == true { gone = true; continue }
             gone = false
             guard let h = st.hash else { continue }
@@ -1258,13 +1261,13 @@ struct FileView: View {
     }
 
     private func reloadFromDisk(note msg: String?) async {
-        guard let api = model.api else { return }
+        guard !Task.isCancelled, model.phase == .ready, let api = model.api else { return }
         do {
             let f = try await api.readFile(project: project.id, path: path, more: more)
-            guard !editing, !markup.blocksReload else { return }
+            guard !Task.isCancelled, model.phase == .ready, !editing, !markup.blocksReload else { return }
             if f.kind == "image" || f.kind == "pdf" {
                 let raw = try await api.rawFile(project: project.id, path: path)
-                guard !editing, !markup.blocksReload else { return }
+                guard !Task.isCancelled, model.phase == .ready, !editing, !markup.blocksReload else { return }
                 data = raw
                 if f.kind == "pdf" { pdfDocument = PDFDocument(data: raw) }
             }
@@ -1290,7 +1293,7 @@ struct FileView: View {
     }
 
     private func savePDF(force: Bool = false) async {
-        guard let api = model.api else { return }
+        guard !Task.isCancelled, model.phase == .ready, let api = model.api else { return }
         do {
             guard let saved = try await markup.save(api: api, project: project.id, path: path, force: force) else { return }
             file?.hash = saved.hash
@@ -1355,6 +1358,12 @@ struct FileView: View {
                             .accessibilityIdentifier("pdf-markup")
                             .disabled(pdfDocument == nil || markup.previewURL != nil || markup.saving)
                         if markup.saving { ProgressView().accessibilityIdentifier("pdf-markup-saving") }
+                        #if DEBUG
+                        if markup.editedData != nil {
+                            Text(verbatim: "Unsaved PDF markup")
+                                .accessibilityIdentifier("pdf-markup-unsaved")
+                        }
+                        #endif
                     }
                     Spacer(minLength: 0)
                 }
