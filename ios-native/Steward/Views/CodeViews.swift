@@ -1222,7 +1222,7 @@ struct FileView: View {
             if f.kind == "pdf" || f.kind == "image" {
                 let raw = try await api.rawFile(project: project.id, path: path)
                 data = raw
-                if f.kind == "pdf" { pdfDocument = PDFDocument(data: raw) }
+                if f.kind == "pdf" { pdfDocument = PDFDocument.forDisplay(raw) }
             }
             // Office 檔第一次打開時自動用 Quick Look 預覽(只一次;之後用按鈕)
             if f.kind == "office", !quickLookedOnce, tabId.map({ !model.code.quickLooked.contains($0) }) ?? true {
@@ -1271,7 +1271,7 @@ struct FileView: View {
                 let raw = try await api.rawFile(project: project.id, path: path)
                 guard !Task.isCancelled, model.phase == .ready, !editing, !markup.blocksReload else { return }
                 data = raw
-                if f.kind == "pdf" { pdfDocument = PDFDocument(data: raw) }
+                if f.kind == "pdf" { pdfDocument = PDFDocument.forDisplay(raw) }
             }
             file = f
             previewReloadToken += 1
@@ -1301,7 +1301,7 @@ struct FileView: View {
             file?.hash = saved.hash
             stamp = saved.hash
             data = saved.data
-            pdfDocument = PDFDocument(data: saved.data)
+            pdfDocument = PDFDocument.forDisplay(saved.data)
             model.code.gitChanged += 1
             flash(String(localized: "已儲存", bundle: AppLanguage.bundle))
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -1321,7 +1321,7 @@ struct FileView: View {
             file = f
             stamp = f.hash
             data = raw
-            pdfDocument = PDFDocument(data: raw)
+            pdfDocument = PDFDocument.forDisplay(raw)
         } catch {
             saveError = error.localizedDescription
         }
@@ -1981,6 +1981,57 @@ struct PDFKitView: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    }
+}
+
+extension PDFDocument {
+    /// 預覽用的文件：PDFView 放大時只重畫頁面內容，標註(手寫、文字框)卻沿用低解析度的圖，看起來會糊。
+    /// 所以把有標註的頁面先畫成一頁新的 PDF,標註變成頁面內容，放大時一起重畫。
+    /// 連結保留在新頁面上;有表單欄位的頁面不動，才能繼續填。原始檔不變，標示編輯仍用原始資料。
+    static func forDisplay(_ data: Data) -> PDFDocument? {
+        guard let document = PDFDocument(data: data) else { return nil }
+        for index in 0..<document.pageCount {
+            guard let page = document.page(at: index),
+                  let flat = flattenedForDisplay(page) else { continue }
+            document.removePage(at: index)
+            document.insert(flat, at: index)
+        }
+        return document
+    }
+
+    private static func flattenedForDisplay(_ page: PDFPage) -> PDFPage? {
+        let annotations = page.annotations
+        let kept = annotations.filter { ["Link", "Popup"].contains($0.type ?? "") }
+        guard annotations.count > kept.count,
+              !annotations.contains(where: { $0.type == "Widget" }) else { return nil }
+        let media = page.bounds(for: .mediaBox)
+        let crop = page.bounds(for: .cropBox)
+        let rotation = page.rotation
+        // 連結沒有外觀，拿掉再畫，畫完加回新頁面
+        kept.forEach { page.removeAnnotation($0) }
+        page.rotation = 0
+        defer {
+            page.rotation = rotation
+            kept.forEach { page.addAnnotation($0) }
+        }
+        // page.draw 會把 MediaBox 原點移到 (0,0),新頁面就從原點開始，裁切框和連結跟著平移
+        let data = NSMutableData()
+        var box = CGRect(origin: .zero, size: media.size)
+        guard let consumer = CGDataConsumer(data: data as CFMutableData),
+              let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
+        context.beginPDFPage(nil)
+        page.draw(with: .mediaBox, to: context)
+        context.endPDFPage()
+        context.closePDF()
+        guard let flat = PDFDocument(data: data as Data)?.page(at: 0) else { return nil }
+        flat.setBounds(crop.offsetBy(dx: -media.minX, dy: -media.minY), for: .cropBox)
+        flat.rotation = rotation
+        for annotation in kept {
+            guard let copy = annotation.copy() as? PDFAnnotation else { continue }
+            copy.bounds = annotation.bounds.offsetBy(dx: -media.minX, dy: -media.minY)
+            flat.addAnnotation(copy)
+        }
+        return flat
     }
 }
 
