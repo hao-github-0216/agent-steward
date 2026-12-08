@@ -134,6 +134,21 @@ final class ReadingPositionTests: XCTestCase {
         XCTAssertEqual(Double(pdfZoom(restored) ?? 0), 200, accuracy: 10)
     }
 
+    func testPDFShowsCurrentPageWhileScrollingThenFades() {
+        let app = launch("notes.pdf")
+        let pdf = movePDFToThirdPage(app)
+        // 捲動後馬上出現,頁碼是畫面中間那頁
+        pdf.swipeUp(velocity: .slow)
+        let badge = element(app, "pdf-page-badge")
+        XCTAssertTrue(badge.waitForExistence(timeout: 2), app.debugDescription)
+        let label = badge.label
+        shot(app, "readpos-05-pdf-page-badge")
+        XCTAssertTrue(label.hasPrefix("第 3 頁") || label.hasPrefix("第 4 頁"), label)
+        XCTAssertTrue(label.contains("共 "), label)
+        // 停下後淡出
+        waitFor("page badge fades out", app) { !badge.exists }
+    }
+
     func testTextRestoresNearLine300AfterSwitchingTabs() {
         let app = launch("reading.txt")
         let target = textLine(app, 300)

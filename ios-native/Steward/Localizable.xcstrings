@@ -12008,6 +12008,23 @@
       },
       "extractionState": "manual"
     },
+    "第 %lld 頁，共 %lld 頁": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Page %1$lld of %2$lld"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %1$lld 頁，共 %2$lld 頁"
+          }
+        }
+      },
+      "extractionState": "manual"
+    },
     "縮放 %lld%%": {
       "localizations": {
         "en": {

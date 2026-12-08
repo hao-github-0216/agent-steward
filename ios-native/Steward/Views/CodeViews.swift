@@ -1992,10 +1992,16 @@ final class FitPDFView: PDFView {
     private var restoreQueued = false
     var onLayout: () -> Void = {}
     var onPositionChange: () -> Void = {}
+    /// 右上角的頁碼(「3 / 12」):捲動時出現,停下 1.5 秒後淡出
+    private let pageBadge = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+    private let pageLabel = UILabel()
+    private var shownPage: (Int, Int)?
+    private var badgeHide: DispatchWorkItem?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         accessibilityIdentifier = "pdf-view"
+        setUpPageBadge()
         NotificationCenter.default.addObserver(self, selector: #selector(scaleChanged), name: .PDFViewScaleChanged, object: self)
         NotificationCenter.default.addObserver(self, selector: #selector(report), name: .PDFViewPageChanged, object: self)
     }
@@ -2028,6 +2034,7 @@ final class FitPDFView: PDFView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        bringSubviewToFront(pageBadge)
         updateFit()
         onLayout()
         guard restoring, !restoreQueued, fitScale > 0, bounds.height > 1, let document, document.pageCount > 0 else { return }
@@ -2066,8 +2073,51 @@ final class FitPDFView: PDFView {
 
     @objc private func scaleChanged() { report(); onPositionChange() }
 
+    private func setUpPageBadge() {
+        pageBadge.translatesAutoresizingMaskIntoConstraints = false
+        pageBadge.layer.cornerRadius = 12
+        pageBadge.clipsToBounds = true
+        pageBadge.alpha = 0
+        pageBadge.isUserInteractionEnabled = false
+        pageBadge.isAccessibilityElement = true
+        pageBadge.accessibilityIdentifier = "pdf-page-badge"
+        pageLabel.translatesAutoresizingMaskIntoConstraints = false
+        pageLabel.font = .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .semibold)
+        pageLabel.adjustsFontForContentSizeCategory = true
+        pageLabel.textColor = .secondaryLabel
+        pageBadge.contentView.addSubview(pageLabel)
+        addSubview(pageBadge)
+        NSLayoutConstraint.activate([
+            pageLabel.leadingAnchor.constraint(equalTo: pageBadge.contentView.leadingAnchor, constant: 10),
+            pageLabel.trailingAnchor.constraint(equalTo: pageBadge.contentView.trailingAnchor, constant: -10),
+            pageLabel.topAnchor.constraint(equalTo: pageBadge.contentView.topAnchor, constant: 4),
+            pageLabel.bottomAnchor.constraint(equalTo: pageBadge.contentView.bottomAnchor, constant: -4),
+            pageBadge.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: 8),
+            pageBadge.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
+        ])
+    }
+
+    /// 頁碼以畫面中間那一頁為準;一頁的檔案不顯示
+    private func updatePageBadge() {
+        guard let document, document.pageCount > 1 else { pageBadge.alpha = 0; return }
+        let middle = CGPoint(x: bounds.midX, y: (bounds.minY + safeAreaInsets.top + bounds.maxY - safeAreaInsets.bottom) / 2)
+        guard let page = page(for: middle, nearest: true) else { return }
+        let current = (document.index(for: page) + 1, document.pageCount)
+        if shownPage == nil || shownPage! != current {
+            shownPage = current
+            pageLabel.text = "\(current.0) / \(current.1)"
+            pageBadge.accessibilityLabel = String(localized: "第 \(current.0) 頁，共 \(current.1) 頁", bundle: AppLanguage.bundle)
+        }
+        if pageBadge.alpha < 1 { UIView.animate(withDuration: 0.15) { self.pageBadge.alpha = 1 } }
+        badgeHide?.cancel()
+        let hide = DispatchWorkItem { [weak self] in UIView.animate(withDuration: 0.4) { self?.pageBadge.alpha = 0 } }
+        badgeHide = hide
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: hide)
+    }
+
     /// 縮放(最寬的那頁塞滿寬度 = 100%):VoiceOver 和 UI 測試讀這個
     @objc func report() {
+        updatePageBadge()
         guard fitScale > 0 else { return }
         accessibilityValue = String(localized: "縮放 \(Int((scaleFactor / fitScale * 100).rounded()))%", bundle: AppLanguage.bundle)
         #if DEBUG
