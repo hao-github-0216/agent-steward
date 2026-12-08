@@ -3,6 +3,7 @@
 import { tr } from "./i18n.ts";
 import { documentText } from "./doc-text.ts";
 import { backupVersion } from "./office-dav.ts";
+import { listInkStamps, loadInkFont, outlineLegacyText, vectorizeInkStamps, type InkVectorItem } from "./pdf-ink.ts";
 import { execFile } from "node:child_process";
 import { trash as osTrash } from "./platform.ts";
 import { createHash } from "node:crypto";
@@ -507,6 +508,51 @@ export async function writePdf(p: Project, rel: string, body: Readable, baseHash
 	}
 	const saved = statSync(abs);
 	return { hash: officeStamp(saved), size, mtime: saved.mtimeMs };
+}
+
+function pdfForInk(p: Project, rel: string) {
+	const abs = inProject(p, rel);
+	if (extname(abs).toLowerCase() !== ".pdf") throw new CodeError(400, tr("不是 PDF 檔"));
+	if (!existsSync(abs)) throw new CodeError(404, tr("檔案不存在"));
+	const st = statSync(abs);
+	if (st.isDirectory()) throw new CodeError(400, tr("這是資料夾"));
+	if (pdfFromTex(abs)) throw new CodeError(403, tr("這是 LaTeX 產生的 PDF,請改 .tex"));
+	return { abs, hash: officeStamp(st) };
+}
+
+export async function pdfInkStamps(p: Project, rel: string) {
+	const { abs, hash } = pdfForInk(p, rel);
+	return { hash, ...await listInkStamps(readFileSync(abs)) };
+}
+
+export async function vectorizePdfInk(p: Project, rel: string, baseHash: string, items: InkVectorItem[]): Promise<{ hash: string; replaced: number; text: number }> {
+	const { abs, hash } = pdfForInk(p, rel);
+	const conflict = (current: string) => Object.assign(new CodeError(409, tr("檔案在你開啟之後被改過了")), { disk: { hash: current } });
+	if (baseHash !== hash) throw conflict(hash);
+	const result = await vectorizeInkStamps(readFileSync(abs), items);
+	let outlined = { bytes: result.bytes, replaced: 0 };
+	if ((await listInkStamps(result.bytes)).legacyText > 0) {
+		try {
+			const cjkFont = await loadInkFont();
+			if (cjkFont) {
+				const { default: fontkit } = await import("@pdf-lib/fontkit");
+				outlined = await outlineLegacyText(result.bytes, { fontkit, cjkFont });
+			}
+		} catch (error) { console.error("[pdf-ink] Text outlines failed:", error); }
+	}
+	const current = pdfForInk(p, rel).hash;
+	if (current !== hash) throw conflict(current);
+	if (result.replaced === 0 && outlined.replaced === 0) return { hash, replaced: 0, text: 0 };
+	const tmp = join(dirname(abs), `.${basename(abs)}.pdfsave-${process.pid}-${Date.now()}`);
+	try {
+		writeFileSync(tmp, outlined.bytes);
+		backupVersion(p, rel, abs);
+		renameSync(tmp, abs);
+	} catch (e) {
+		try { unlinkSync(tmp); } catch {}
+		throw e;
+	}
+	return { hash: officeStamp(statSync(abs)), replaced: result.replaced, text: outlined.replaced };
 }
 
 /** 列出資料夾:檔案/資料夾、大小、是否被 .gitignore 忽略、git 狀態 */

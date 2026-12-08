@@ -2,6 +2,7 @@
 import CryptoKit
 import Foundation
 import PDFKit
+import PencilKit
 import SwiftUI
 
 /// UI 測試只攔截保留的假主機，不建立伺服器或轉送請求。
@@ -14,7 +15,13 @@ enum SettingsFixture {
     private static var retiredCalls = 0
     private static var returnedLockedBoard = false
     private static let pdfProjectID = "pdf-lock-fixture"
+    static var inkEnabled: Bool { enabled && UserDefaults.standard.bool(forKey: "pdfInkFixture") }
+    private static var inkGets = 0
+    private static var inkPosts = 0
+    private static var inkReplaced = 0
+    private static var rawAfterInk = false
     private static var pdfData: Data = {
+        if inkEnabled { return PDFInkFixture.make() }
         let size = CGSize(width: 612, height: 792)
         return UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { context in
             for page in 1...5 {
@@ -58,7 +65,29 @@ enum SettingsFixture {
               pdfQuery(request, "path") == "notes.pdf" else { return nil }
         lock.lock()
         defer { lock.unlock() }
+        if inkEnabled, inkGets > 0 {
+            rawAfterInk = true
+            DispatchQueue.main.async { NotificationCenter.default.post(name: didChange, object: nil) }
+        }
         return pdfData
+    }
+
+    static func inkMarkupData() -> Data { PDFInkFixture.make() }
+
+    static var inkState: String {
+        guard inkEnabled else { return "" }
+        lock.lock()
+        defer { lock.unlock() }
+        let saved = (try? Data(contentsOf: PDFInkFixture.savedURL)) ?? pdfData
+        let snapshot = PDFInkFixture.snapshot(saved)
+        let state: [String: Any] = [
+            "valid": snapshot != nil, "image": snapshot?.image ?? false, "stroke": snapshot?.stroke ?? false,
+            "akPreserved": snapshot?.ak == PDFInkFixture.ak, "rectPreserved": snapshot?.rect == PDFInkFixture.rect,
+            "marker": snapshot?.marker == snapshot?.akHash && snapshot != nil,
+            "pending": snapshot.map { $0.marker == $0.akHash ? 0 : 1 } ?? -1,
+            "get": inkGets, "post": inkPosts, "replaced": inkReplaced, "rawAfterInk": rawAfterInk
+        ]
+        return (try? String(data: JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]), encoding: .utf8)) ?? ""
     }
 
     private static func pdfResponse(for request: URLRequest, body: Data?) -> (Int, [String: Any])? {
@@ -105,7 +134,32 @@ enum SettingsFixture {
             if UserDefaults.standard.bool(forKey: "settingsFixtureFailure") { return (500, ["error": "fixture-write-failed"]) }
             guard let body, PDFDocument(data: body) != nil else { return (400, ["error": "invalid-pdf"]) }
             pdfData = body
+            if inkEnabled { try? pdfData.write(to: PDFInkFixture.savedURL, options: .atomic) }
             return (200, ["hash": pdfHash])
+        case ("GET", "pdf-ink") where pdfQuery(request, "path") == "notes.pdf":
+            inkGets += 1
+            if UserDefaults.standard.string(forKey: "pdfInkFixtureFailure") == "get" { return (500, ["error": "fixture-ink-list-failed"]) }
+            guard inkEnabled, let snapshot = PDFInkFixture.snapshot(pdfData), snapshot.marker != snapshot.akHash else {
+                return (200, ["hash": pdfHash, "items": [], "legacyText": 0])
+            }
+            return (200, ["hash": pdfHash, "legacyText": 0, "items": [["ref": "4 0", "page": 1,
+                "pageBox": ["x": 0, "y": 0, "width": 320, "height": 240],
+                "rect": snapshot.rect, "ak": snapshot.ak, "akHash": snapshot.akHash]]])
+        case ("POST", "pdf-ink") where pdfQuery(request, "path") == "notes.pdf":
+            inkPosts += 1
+            if UserDefaults.standard.string(forKey: "pdfInkFixtureFailure") == "post" { return (500, ["error": "fixture-ink-write-failed"]) }
+            guard pdfQuery(request, "baseHash") == pdfHash else { return (409, ["error": "fixture-conflict", "disk": ["hash": pdfHash]]) }
+            struct Payload: Decodable { var items: [PDFInkVectorItem] }
+            guard let body, let payload = try? JSONDecoder().decode(Payload.self, from: body) else { return (400, ["error": "fixture-invalid-items"]) }
+            guard inkEnabled, let snapshot = PDFInkFixture.snapshot(pdfData), snapshot.marker != snapshot.akHash,
+                  let item = payload.items.first(where: { $0.ref == "4 0" && $0.akHash == snapshot.akHash && !$0.runs.isEmpty }) else {
+                return (200, ["hash": pdfHash, "replaced": 0, "text": 0])
+            }
+            pdfData = PDFInkFixture.make(vector: item)
+            do { try pdfData.write(to: PDFInkFixture.savedURL, options: .atomic) }
+            catch { return (500, ["error": "fixture-file-write-failed"]) }
+            inkReplaced += 1
+            return (200, ["hash": pdfHash, "replaced": 1, "text": 0])
         default: return nil
         }
     }
@@ -123,6 +177,7 @@ enum SettingsFixture {
 
     @MainActor static func prepare(model: AppModel) {
         guard !UserDefaults.standard.bool(forKey: "demo") else { return }
+        if inkEnabled { try? FileManager.default.removeItem(at: PDFInkFixture.savedURL) }
         if !UserDefaults.standard.bool(forKey: "lockFixture") { model.appLock.didUnlock() }
         for cookie in HTTPCookieStorage.shared.cookies(for: base) ?? [] where cookie.name == "steward_session" {
             HTTPCookieStorage.shared.deleteCookie(cookie)
@@ -260,6 +315,7 @@ struct SettingsFixtureProbe: View {
     @State private var receipt = SettingsFixture.lastWrite
     @State private var retiredCalls = SettingsFixture.retiredUpdateCalls
     @State private var deviceState = SettingsFixture.deviceState
+    @State private var inkState = SettingsFixture.inkState
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(receipt).font(.caption2).lineLimit(2)
@@ -268,6 +324,10 @@ struct SettingsFixtureProbe: View {
                 .accessibilityIdentifier("fixture-retired-update-calls")
             Text(verbatim: deviceState).font(.caption2)
                 .accessibilityIdentifier("fixture-device-state")
+            if SettingsFixture.inkEnabled {
+                Text(verbatim: inkState).font(.caption2)
+                    .accessibilityIdentifier("fixture-pdf-ink")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(6).background(.thinMaterial)
@@ -275,7 +335,156 @@ struct SettingsFixtureProbe: View {
             receipt = SettingsFixture.lastWrite
             retiredCalls = SettingsFixture.retiredUpdateCalls
             deviceState = SettingsFixture.deviceState
+            inkState = SettingsFixture.inkState
         }
+    }
+}
+
+@objc(StewardPDFInkUIArchive)
+private final class PDFInkUIArchive: NSObject, NSCoding {
+    let drawing: PKDrawing
+    init(_ drawing: PKDrawing) { self.drawing = drawing }
+    required init?(coder: NSCoder) { return nil }
+    func encode(with coder: NSCoder) {
+        coder.encode(drawing.dataRepresentation(), forKey: "drawing")
+        coder.encode(NSMutableDictionary(dictionary: ["Width": 320, "Height": 240]), forKey: "drawingSize")
+        coder.encode("{{40, 60}, {240, 120}}", forKey: "rectangle")
+    }
+}
+
+private enum PDFInkFixture {
+    static let rect: [Double] = [40, 60, 280, 180]
+    static let savedURL = FileManager.default.temporaryDirectory.appendingPathComponent("pdf-ink-fixture-saved.pdf")
+    private static let drawing: PKDrawing = {
+        let points = [CGPoint(x: 50, y: 150), CGPoint(x: 100, y: 80), CGPoint(x: 160, y: 145), CGPoint(x: 270, y: 90)]
+            .enumerated().map { index, point in
+                PKStrokePoint(location: point, timeOffset: Double(index) * 0.1,
+                              size: CGSize(width: 4, height: 4), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+            }
+        return PKDrawing(strokes: [PKStroke(ink: PKInk(.pen, color: .black),
+            path: PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSince1970: 0)))])
+    }()
+    static let ak: String = {
+        let archive = NSKeyedArchiver(requiringSecureCoding: false)
+        archive.setClassName("AKInkAnnotation2", for: PDFInkUIArchive.self)
+        archive.encode(PDFInkUIArchive(drawing), forKey: NSKeyedArchiveRootObjectKey)
+        archive.finishEncoding()
+        return archive.encodedData.base64EncodedString()
+    }()
+    private static let raster: Data = {
+        let image = drawing.image(from: CGRect(x: 40, y: 60, width: 240, height: 120), scale: 0.1)
+        var rgba = [UInt8](repeating: 255, count: 24 * 12 * 4)
+        rgba.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(data: bytes.baseAddress, width: 24, height: 12, bitsPerComponent: 8,
+                bytesPerRow: 24 * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                let image = image.cgImage else { return }
+            context.setFillColor(UIColor.white.cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 12))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 24, height: 12))
+        }
+        return Data(stride(from: 0, to: rgba.count, by: 4).flatMap { Array(rgba[$0..<$0 + 3]) })
+    }()
+
+    static func make(vector: PDFInkVectorItem? = nil) -> Data {
+        func stream(_ dictionary: String, _ bytes: Data) -> Data {
+            Data("<< \(dictionary) /Length \(bytes.count) >>\nstream\n".utf8) + bytes + Data("\nendstream".utf8)
+        }
+        func path(_ points: [Double]) -> String {
+            guard points.count >= 2 else { return "" }
+            var lines = ["\(points[0]) \(points[1]) m"]
+            for index in stride(from: 2, to: points.count, by: 2) { lines.append("\(points[index]) \(points[index + 1]) l") }
+            if points.count == 2 { lines.append("\(points[0]) \(points[1]) l") }
+            return lines.joined(separator: "\n")
+        }
+        var content = "q 240 0 0 120 40 60 cm /Im0 Do Q\n"
+        var resources = "/XObject << /Im0 6 0 R >>"
+        if let vector {
+            var lines = ["1 J 1 j"]
+            var states: [String] = []
+            for (index, run) in vector.runs.enumerated() {
+                lines.append("q")
+                if let clip = run.clip, let polygons = vector.clip, polygons.indices.contains(clip) {
+                    lines += [path(polygons[clip]), "h W n"]
+                }
+                if run.alpha < 1 {
+                    states.append("/GS\(index) << /Type /ExtGState /CA \(run.alpha) >>")
+                    lines.append("/GS\(index) gs")
+                }
+                lines += [run.rgb.map(String.init(describing:)).joined(separator: " ") + " RG",
+                          "\(run.width) w", path(run.points), "S", "Q"]
+            }
+            content = lines.joined(separator: "\n") + "\n"
+            resources = "/ExtGState << \(states.joined(separator: " ")) >>"
+        }
+        let marker = vector.map { " /StewardVector (\($0.akHash))" } ?? ""
+        let objects: [Data] = [
+            Data("<< /Type /Catalog /Pages 2 0 R >>".utf8),
+            Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8),
+            Data("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 240] /Resources << >> /Annots [4 0 R] /Contents 7 0 R >>".utf8),
+            Data("<< /Type /Annot /Subtype /Stamp /Rect [40 60 280 180] /F 4 /T (Synthetic fixture) /M (D:20260101000000Z) /AP << /N 5 0 R >> /AAPL:AKExtras << /AAPL:AKAnnotationV2 (\(ak)) >>\(marker) >>".utf8),
+            stream("/Type /XObject /Subtype /Form /BBox [40 60 280 180] /Matrix [1 0 0 1 0 0] /Resources << \(resources) >>", Data(content.utf8)),
+            stream("/Type /XObject /Subtype /Image /Width 24 /Height 12 /BitsPerComponent 8 /ColorSpace /DeviceRGB", raster),
+            stream("", Data())
+        ]
+        var data = Data("%PDF-1.7\n".utf8)
+        var offsets = [0]
+        for (index, object) in objects.enumerated() {
+            offsets.append(data.count)
+            data += Data("\(index + 1) 0 obj\n".utf8) + object + Data("\nendobj\n".utf8)
+        }
+        let xref = data.count
+        data += Data("xref\n0 \(objects.count + 1)\n0000000000 65535 f \n".utf8)
+        for offset in offsets.dropFirst() { data += Data(String(format: "%010ld 00000 n \n", offset).utf8) }
+        data += Data("trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n".utf8)
+        return data
+    }
+
+    struct Snapshot {
+        var ak: String
+        var rect: [Double]
+        var marker: String?
+        var image: Bool
+        var stroke: Bool
+        var akHash: String { SHA256.hash(data: Data(ak.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16).description }
+    }
+
+    static func snapshot(_ data: Data) -> Snapshot? {
+        guard let provider = CGDataProvider(data: data as CFData), let document = CGPDFDocument(provider),
+              let page = document.page(at: 1), let pageDictionary = page.dictionary else { return nil }
+        func string(_ dictionary: CGPDFDictionaryRef, _ key: String) -> String? {
+            var value: CGPDFStringRef?
+            guard CGPDFDictionaryGetString(dictionary, key, &value), let value else { return nil }
+            return CGPDFStringCopyTextString(value) as String?
+        }
+        var annotations: CGPDFArrayRef?
+        var annotation: CGPDFDictionaryRef?
+        var extras: CGPDFDictionaryRef?
+        var bounds: CGPDFArrayRef?
+        var appearance: CGPDFDictionaryRef?
+        var form: CGPDFStreamRef?
+        guard CGPDFDictionaryGetArray(pageDictionary, "Annots", &annotations), let annotations,
+              CGPDFArrayGetDictionary(annotations, 0, &annotation), let annotation,
+              CGPDFDictionaryGetDictionary(annotation, "AAPL:AKExtras", &extras), let extras,
+              let ak = string(extras, "AAPL:AKAnnotationV2"),
+              CGPDFDictionaryGetArray(annotation, "Rect", &bounds), let bounds,
+              CGPDFDictionaryGetDictionary(annotation, "AP", &appearance), let appearance,
+              CGPDFDictionaryGetStream(appearance, "N", &form), let form else { return nil }
+        var rect: [Double] = []
+        for index in 0..<4 {
+            var value: CGPDFReal = 0
+            guard CGPDFArrayGetNumber(bounds, index, &value) else { return nil }
+            rect.append(Double(value))
+        }
+        var resources: CGPDFDictionaryRef?
+        var xobjects: CGPDFDictionaryRef?
+        var image: CGPDFStreamRef?
+        let hasImage = CGPDFStreamGetDictionary(form).map { CGPDFDictionaryGetDictionary($0, "Resources", &resources) } == true
+            && resources.map { CGPDFDictionaryGetDictionary($0, "XObject", &xobjects) } == true
+            && xobjects.map { CGPDFDictionaryGetStream($0, "Im0", &image) } == true
+        var format = CGPDFDataFormat.raw
+        let content = CGPDFStreamCopyData(form, &format).map { String(decoding: $0 as Data, as: UTF8.self) } ?? ""
+        return Snapshot(ak: ak, rect: rect, marker: string(annotation, "StewardVector"), image: hasImage,
+                        stroke: content.split(whereSeparator: { $0.isWhitespace }).contains("S"))
     }
 }
 #endif

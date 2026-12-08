@@ -17,6 +17,10 @@ final class PDFMarkupSession: ObservableObject {
         baseHash = hash
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "pdfMarkupTestEdit") {
+            if SettingsFixture.inkEnabled {
+                editedData = SettingsFixture.inkMarkupData()
+                return
+            }
             guard let document = PDFDocument(data: data), let page = document.page(at: 0) else {
                 throw APIError.server(0, String(localized: "PDF 尚未載入完成", bundle: AppLanguage.bundle))
             }
@@ -56,11 +60,34 @@ final class PDFMarkupSession: ObservableObject {
         guard !saving else { return nil }
         saving = true
         defer { saving = false }
-        let hash = try await api.savePdf(project: project, path: path, data: editedData, baseHash: baseHash, force: force)
+        let savedHash = try await api.savePdf(project: project, path: path, data: editedData, baseHash: baseHash, force: force)
+        let hash = await vectorizeInk(api: api, project: project, path: path, hash: savedHash)
         // 存檔後重新讀取電腦上的 PDF，下一次編輯以這份內容為準。
         let raw = try await api.rawFile(project: project, path: path)
         discard()
         return (hash, raw)
+    }
+
+    private func vectorizeInk(api: API, project: String, path: String, hash: String?) async -> String? {
+        do {
+            let list = try await api.pdfInkStamps(project: project, path: path)
+            var items: [PDFInkVectorItem] = []
+            for stamp in list.items {
+                guard let (drawing, size) = PDFInkVector.drawing(fromAK: stamp.ak) else {
+                    print("[pdf-ink] Could not decode stamp \(stamp.ref)")
+                    continue
+                }
+                let converted = PDFInkVector.runs(drawing: drawing, drawingSize: size, pageBox: stamp.pageBox)
+                guard !converted.runs.isEmpty else { continue }
+                items.append(PDFInkVectorItem(ref: stamp.ref, akHash: stamp.akHash,
+                                              clip: converted.clips.isEmpty ? nil : converted.clips, runs: converted.runs))
+            }
+            guard !items.isEmpty || list.legacyText > 0 else { return list.hash }
+            return try await api.vectorizePdfInk(project: project, path: path, baseHash: list.hash, items: items).hash
+        } catch {
+            print("[pdf-ink] Vectorization failed: \(error.localizedDescription)")
+            return hash
+        }
     }
 
     func discard() {

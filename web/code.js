@@ -1221,6 +1221,14 @@
 					} else {
 						if (!r.ok) throw new Error(data.error || tr("錯誤 {status}", { status: r.status }));
 						t.hash = t.pdfHash = data.hash; t.size = data.size;
+						try {
+							const response = await fetch(`${base}/pdf-ink?path=${path}&baseHash=${encodeURIComponent(data.hash)}`, {
+								method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ items: [] }),
+							});
+							const vector = await response.json();
+							if (!response.ok) throw new Error(vector.error || `HTTP ${response.status}`);
+							t.hash = t.pdfHash = vector.hash;
+						} catch (error) { console.warn("[pdf-ink] Vectorization failed:", error); }
 					}
 					t.pdfOps = []; t.pdfHistory = []; t.pdfSelected = null; t.dirty = false; t.pdfExternalWarn = false;
 					renderTabs(t.group); renderProjSelect();

@@ -31,7 +31,7 @@ import { embedTexts } from "./recall.ts";
 import { BUILTINS, detectPiProviders, type ProviderConfig } from "./settings.ts";
 import { appendChat, updateChat, clearChat, getSuggestions, putSuggestions, readChat, recentChat, markShared, unseenImageTurns, onChatChange, onChatAppend, type ChatQuote } from "./chat-log.ts";
 import { chatReplyPush, clearAway, markAway, takeAway } from "./chat-away.ts";
-import { CodeError, diffIn, fileForChat, fileStamps, findFiles, fsOp, gitActionIn, inProject, isRepo, listDir, rawFile, readFile, statusIn, uploadFile, viewFile, writeFile, writePdf } from "./code.ts";
+import { CodeError, diffIn, fileForChat, fileStamps, findFiles, fsOp, gitActionIn, inProject, isRepo, listDir, pdfInkStamps, rawFile, readFile, statusIn, uploadFile, vectorizePdfInk, viewFile, writeFile, writePdf } from "./code.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -398,6 +398,25 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 			// 上傳:請求本文就是檔案內容(串流寫入,不經 JSON)
 			if (req.method === "PUT" && sub === "upload") return send(res, 200, await uploadFile(p, q("path"), req, q("overwrite") === "1", Number(req.headers["content-length"]) || 0));
 			if (req.method === "PUT" && sub === "pdf") return send(res, 200, await writePdf(p, q("path"), req, q("baseHash") || undefined, q("force") === "1", Number(req.headers["content-length"]) || 0));
+			if (req.method === "GET" && sub === "pdf-ink") return send(res, 200, await pdfInkStamps(p, q("path")));
+			if (req.method === "POST" && sub === "pdf-ink") {
+				const limit = 8 * 1024 * 1024;
+				const tooLarge = () => new CodeError(413, tr("檔案太大(上限 {mb} MB)", { mb: 8 }));
+				const declaredTooLarge = Number(req.headers["content-length"]) > limit;
+				const chunks: Buffer[] = [];
+				let size = 0;
+				// 太大的本文照樣讀完但不留，客戶端才收得到 413
+				for await (const chunk of req) {
+					size += chunk.length;
+					if (!declaredTooLarge && size <= limit) chunks.push(chunk);
+				}
+				if (declaredTooLarge || size > limit) throw tooLarge();
+				let input;
+				try { input = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+				catch { return send(res, 400, { error: "bad request" }); }
+				if (!input || !Array.isArray(input.items)) return send(res, 400, { error: "bad request" });
+				return send(res, 200, await vectorizePdfInk(p, q("path"), q("baseHash"), input.items));
+			}
 			// ---------- Notebook 執行(Jupyter kernel) ----------
 			if (sub.startsWith("nb/")) {
 				const op = sub.slice(3);

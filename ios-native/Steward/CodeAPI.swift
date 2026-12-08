@@ -115,6 +115,34 @@ struct PdfConflict: LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct PDFInkStamp: Decodable {
+    var ref: String
+    var page: Int
+    var pageBox: PDFInkVector.PageBox
+    var rect: [Double]
+    var ak: String
+    var akHash: String
+}
+
+struct PDFInkStampList: Decodable {
+    var hash: String
+    var items: [PDFInkStamp]
+    var legacyText: Int
+}
+
+struct PDFInkVectorItem: Codable {
+    var ref: String
+    var akHash: String
+    var clip: [[Double]]?
+    var runs: [PDFInkVector.Run]
+}
+
+struct PDFInkVectorResult: Decodable {
+    var hash: String
+    var replaced: Int
+    var text: Int
+}
+
 extension API {
     private func codePath(_ project: String, _ op: String, _ q: [URLQueryItem] = [], percentEncodedOp: Bool = false) -> String {
         var c = URLComponents()
@@ -180,6 +208,9 @@ extension API {
         c.timeoutIntervalForRequest = 120
         c.timeoutIntervalForResource = 6 * 3600
         c.httpCookieStorage = .shared
+        #if DEBUG
+        SettingsFixture.configure(c)
+        #endif
         return URLSession(configuration: c)
     }()
 
@@ -262,6 +293,19 @@ extension API {
             throw APIError.server(code, String(localized: "存檔失敗", bundle: AppLanguage.bundle))
         }
         return json?["hash"] as? String
+    }
+
+    func pdfInkStamps(project: String, path: String) async throws -> PDFInkStampList {
+        try await call(request(codePath(project, "pdf-ink", [URLQueryItem(name: "path", value: path)])), slow: true)
+    }
+
+    func vectorizePdfInk(project: String, path: String, baseHash: String, items: [PDFInkVectorItem]) async throws -> PDFInkVectorResult {
+        struct Payload: Encodable { var items: [PDFInkVectorItem] }
+        var r = try request(codePath(project, "pdf-ink", [URLQueryItem(name: "path", value: path),
+                                                           URLQueryItem(name: "baseHash", value: baseHash)]), method: "POST")
+        r.setValue("application/json", forHTTPHeaderField: "content-type")
+        r.httpBody = try JSONEncoder().encode(Payload(items: items))
+        return try await call(r, slow: true)
     }
 
     /// 新檔案 mkfile、新資料夾 mkdir、改名 rename(to)、丟垃圾桶 trash
