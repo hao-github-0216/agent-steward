@@ -16,7 +16,7 @@
   "plan_title": { "zh-TW": "專案管家 {0} 安裝程式 — 看完再決定要不要裝", "en": "agent-steward {0} installer — review before installing" },
   "plan_update_title": { "zh-TW": "專案管家 {0} → {1}", "en": "agent-steward {0} → {1}" },
   "plan_downloads": { "zh-TW": "會下載：", "en": "Downloads:" },
-  "plan_app": { "zh-TW": "  專案管家 {0} + 相依套件   {1} + {2}   github.com/hao-github-0216、registry.npmjs.org（MIT）", "en": "  agent-steward {0} + dependencies   {1} + {2}   github.com/hao-github-0216, registry.npmjs.org (MIT)" },
+  "plan_app": { "zh-TW": "  專案管家 {0} + 相依套件   {1} + {2}   github.com/hao-github-0216、registry.npmjs.org（專案管家 GPLv3,相依套件 MIT/Apache/BSD）", "en": "  agent-steward {0} + dependencies   {1} + {2}   github.com/hao-github-0216, registry.npmjs.org (agent-steward GPLv3; dependencies MIT/Apache/BSD)" },
   "plan_local": { "zh-TW": "  程式來自本機原始碼：{0}（{1}）", "en": "  App source: {0} ({1})" },
   "plan_node": { "zh-TW": "  Node.js {0}   {1}   nodejs.org（MIT）", "en": "  Node.js {0}   {1}   nodejs.org (MIT)" },
   "plan_node_pin": { "zh-TW": "  Node.js：需要下載時固定使用 {0}。", "en": "  Node.js: downloads are pinned to {0}." },

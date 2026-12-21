@@ -67,7 +67,7 @@ App 內附 Node.js、[herdr](https://github.com/hao-github-0216/herdr)（終端�
 
 ### 程式檔會不會被改掉
 
-專案管家是 MIT 授權的開放原始碼，App 裡的程式碼是可以直接閱讀的 JavaScript，跟 GitHub 上的一樣。App 用下面兩種方式避免程式檔被不小心改壞：
+專案管家是 GPLv3 授權的開放原始碼，App 裡的程式碼是可以直接閱讀的 JavaScript，跟 GitHub 上的一樣。App 用下面兩種方式避免程式檔被不小心改壞：
 
 - **放在一般帳號改不了的地方**：Mac 的程式碼在有簽章的 App 裡，改了 macOS 會發現。Windows 的程式碼在 `C:\Program Files`，要系統管理員權限才能修改。
 - **啟動後比對檢查碼**：管家啟動後會在背景比對每個程式檔和官方版本的 SHA-256。不一樣的話，設定 → 關於 會顯示提示，並附上重新下載同一版的按鈕。管家照常執行，不會擋下來。
@@ -165,4 +165,6 @@ sh scripts/deploy.sh
 
 ## 授權
 
-[MIT](LICENSE)。App 內附的元件各自沿用原本的授權，見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+[GNU GPL 第 3 版或之後的版本](LICENSE)(GPL-3.0-or-later)。你可以自由使用、修改和散布；散布修改過的版本時，也要用同樣的授權公開原始碼。
+
+2026-12-21 以前的版本是 MIT 授權，已經發布的那些版本仍然適用 MIT。App 內附的元件各自沿用原本的授權，見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

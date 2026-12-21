@@ -66,7 +66,7 @@ The App bundles Node.js, [herdr](https://github.com/hao-github-0216/herdr) (term
 
 ### Can the program files be changed?
 
-Agent Steward is open source under the MIT license. The code inside the App is readable JavaScript, the same as on GitHub. The App protects the program files from accidental changes in two ways:
+Agent Steward is open source under the GPLv3 license. The code inside the App is readable JavaScript, the same as on GitHub. The App protects the program files from accidental changes in two ways:
 
 - **They live where a normal account can't write.** On a Mac, the code is inside the signed App, and macOS notices if it changes. On Windows, the code is in `C:\Program Files`, which needs administrator rights to modify.
 - **Checksums are compared after startup.** The steward compares the SHA-256 of every program file with the official release in the background. If anything differs, Settings → About shows a notice with a button to download the same version again. The steward keeps running and doesn't block you.
@@ -164,4 +164,6 @@ herdr comes from [hao-github-0216/herdr](https://github.com/hao-github-0216/herd
 
 ## License
 
-[MIT](LICENSE). Components bundled in the App keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[GNU GPL version 3 or later](LICENSE) (GPL-3.0-or-later). You may use, modify, and share it freely; if you distribute a modified version, you must release its source code under the same license.
+
+Releases published before 2026-12-21 were MIT-licensed, and those releases stay under MIT. Components bundled in the App keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

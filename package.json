@@ -15,7 +15,7 @@
     "pdf-lib": "1.17.1",
     "unpdf": "2.2.1"
   },
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "repository": {
     "type": "git",
     "url": "https://github.com/hao-github-0216/agent-steward.git"

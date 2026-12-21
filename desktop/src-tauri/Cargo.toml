@@ -4,7 +4,7 @@ version = "0.2.0"
 description = "Agent Steward menu bar and system tray app"
 edition = "2021"
 publish = false
-license = "MIT"
+license = "GPL-3.0-or-later"
 
 [profile.release]
 strip = "none"
