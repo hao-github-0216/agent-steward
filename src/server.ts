@@ -1,14 +1,14 @@
 // HTTP API + 看板網頁 + SSE 即時更新。只綁本機與 tailnet IP。
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { pathInside, SERVICE, serviceHint } from "./platform.ts";
-import { connect as netConnect } from "node:net";
+import { connect as netConnect, isIPv4 } from "node:net";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import type { Duplex } from "node:stream";
 import { appendFileSync, closeSync, mkdirSync, openSync, statSync as fileStat } from "node:fs";
-import { authorize, authorizeTerminal, authAllowed, currentSetupCode, hasDesktopToken, hasLocalToken, hasPassword, hasSetupCode, isPureLocal, listSessions, lock, login, logout, recordAuthFailure, revokeOthers, revokeSession, setPassword, unlock, unlockSession, issueSession } from "./terminal-auth.ts";
+import { authorize, authorizeTerminal, authAllowed, clientAddress, currentSetupCode, hasDesktopToken, hasLocalToken, hasPassword, hasSetupCode, isPureLocal, listSessions, lock, login, logout, recordAuthFailure, revokeOthers, revokeSession, setPassword, unlock, unlockSession, issueSession } from "./terminal-auth.ts";
 import { addCredential, addDeviceKey, hasCredentialFor, hasDeviceKey, hostIsIp, listCredentials, listDeviceKeys, newChallenge, removeCredential, removeDeviceKey, userId as webauthnUserId, verifyDeviceLogin, verifyLogin, verifyRegistration } from "./webauthn.ts";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { networkInterfaces } from "node:os";
 import { getCurrent, getSession, putCurrent, putSession } from "./code-session.ts";
 import { listDevices, pushAll, pushMode, registerDevice, tokenMatches, unregisterDevice } from "./apns.ts";
@@ -22,6 +22,7 @@ import { cancelLogin, loginStatus, startLogin, submitCode } from "./oauth-login.
 import { stewardAuth } from "./auth-store.ts";
 import { buildLatex } from "./latex.ts";
 import { PasteError, savePastedImage } from "./term-paste.ts";
+import { bridgeTerminalSocket } from "./term-proxy.ts";
 import { findSnapPane, parseSnap, snapPrompt, terminalContext } from "./snap.ts";
 import { pluginEnabled, pluginList, removePluginFiles, togglePlugin } from "./plugins.ts";
 import { handleDav, officeEditing, officeLink, officeRestore, officeVersionFile, officeVersions } from "./office-dav.ts";
@@ -165,6 +166,52 @@ function runDesktopSetup(): void {
 	} finally {
 		if (out !== undefined) closeSync(out);
 	}
+}
+
+type ConnectionPeer = { name: string; os: string; direct: boolean; relay: string | null };
+type ConnectionPeers = { ips: string[]; peer: ConnectionPeer }[];
+let connectionCache: { until: number; peers: ConnectionPeers | undefined } | undefined;
+let connectionQuery: Promise<ConnectionPeers | undefined> | undefined;
+
+/** 共用查詢與五秒快取,只保留裝置資訊與是否直連,不保留公網位址。 */
+function connectionPeers(): Promise<ConnectionPeers | undefined> {
+	if (connectionQuery) return connectionQuery;
+	if (connectionCache && connectionCache.until > Date.now()) return Promise.resolve(connectionCache.peers);
+	connectionQuery = new Promise<ConnectionPeers | undefined>((resolve) => {
+		const bin = findTailscale();
+		if (!bin) return resolve(undefined);
+		execFile(bin, ["status", "--json"], { encoding: "utf8", timeout: 3000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+			if (error) return resolve(undefined);
+			try {
+				const status = JSON.parse(stdout);
+				const peers: ConnectionPeers = Object.values(status.Peer ?? {}).map((value) => {
+					const p = value as { TailscaleIPs?: unknown; HostName?: unknown; OS?: unknown; CurAddr?: unknown; Relay?: unknown };
+					return {
+						ips: Array.isArray(p.TailscaleIPs) ? p.TailscaleIPs.filter((ip): ip is string => typeof ip === "string") : [],
+						peer: { name: typeof p.HostName === "string" ? p.HostName : "", os: typeof p.OS === "string" ? p.OS : "",
+							direct: typeof p.CurAddr === "string" && p.CurAddr.trim().length > 0, relay: typeof p.Relay === "string" && p.Relay ? p.Relay : null },
+					};
+				});
+				resolve(peers);
+			} catch { resolve(undefined); }
+		});
+	}).then((peers) => {
+		connectionCache = { until: Date.now() + 5000, peers };
+		return peers;
+	}).finally(() => { connectionQuery = undefined; });
+	return connectionQuery;
+}
+
+async function connectionStatus(req: IncomingMessage) {
+	const ip = clientAddress(req).replace(/^::ffff:/i, "");
+	if ((ip === "::1" || ip.startsWith("127.")) && !header(req, "x-forwarded-for")) {
+		return { termHeartbeat: true, client: { via: "local" }, peer: null, at: Date.now() };
+	}
+	const peers = await connectionPeers();
+	const found = peers?.find((p) => p.ips.includes(ip));
+	const tailnetIp = isIPv4(ip) && ip.split(".")[0] === "100" && Number(ip.split(".")[1]) >= 64 && Number(ip.split(".")[1]) <= 127;
+	const via = found ? "tailscale" : peers === undefined && tailnetIp ? "tailscale" : "other";
+	return { termHeartbeat: true, client: { via }, peer: found?.peer ?? null, at: Date.now() };
 }
 
 export function startServer(store: Store, steward: Steward, watcher: Watcher): () => Promise<void> {
@@ -1675,6 +1722,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				return send(res, 200, { autoFetch: code.autoFetch, autoFetchMinutes: code.autoFetchMinutes });
 			}
 			if (req.method === "GET" && path === "/api/agents") return send(res, 200, { agents: dispatchableAgents() });
+			if (req.method === "GET" && path === "/api/connection") return send(res, 200, await connectionStatus(req));
 			if (req.method === "GET" && path === "/api/terminal/current") return send(res, 200, terminalCurrent(url.searchParams.get("space") || undefined));
 			// 三個頁面共用的「目前專案」
 			if (req.method === "GET" && path === "/api/current") return send(res, 200, getCurrent() ?? {});
@@ -1766,25 +1814,9 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 		}
 		if (!auth.unlocked) return socket.end("HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n");
 		const up = netConnect(TERMINAL_PORT, "127.0.0.1", () => {
-			const lines = [`${req.method} ${req.url} HTTP/1.1`];
-			for (let i = 0; i < req.rawHeaders.length; i += 2) {
-				const name = req.rawHeaders[i].toLowerCase();
-				if (name === "x-steward-user" || name === "x-steward-desktop" || name === "x-steward-local" || name === "authorization") continue;
-				lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
-			}
-			lines.push(`x-steward-user: ${TTYD_USER_TOKEN}`);
 			console.log(new Date().toISOString(), "[terminal] 連線", auth.user);
-			up.write(lines.join("\r\n") + "\r\n\r\n");
-			if (head.length) up.write(head);
-			up.pipe(socket);
-			socket.pipe(up);
 		});
-		const close = () => {
-			up.destroy();
-			socket.destroy();
-		};
-		up.on("error", close);
-		socket.on("error", close);
+		bridgeTerminalSocket(socket, head, up, req, TTYD_USER_TOKEN);
 	};
 
 	// 區網存取開啟:聽所有網路介面(區網的人要用密碼登入);否則只聽設定的位址(本機 + tailnet IP)

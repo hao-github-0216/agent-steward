@@ -172,6 +172,9 @@ const FAIL_FILE = join(DATA_DIR, "auth-fails.json");
 const fails = new Map<string, Fail>();
 let recentFails: number[] = [];
 let globalUntil = 0;
+export function clientAddress(req: IncomingMessage): string {
+	return fromLoopback(req) ? (header(req, "x-forwarded-for") ?? req.socket.remoteAddress ?? "?").split(",")[0].trim() : req.socket.remoteAddress ?? "?";
+}
 const clientKey = (req: IncomingMessage) => (fromLoopback(req) ? (header(req, "x-forwarded-for") ?? "local").split(",")[0].trim() : req.socket.remoteAddress ?? "?");
 try {
 	const data = JSON.parse(readFileSync(FAIL_FILE, "utf8"));

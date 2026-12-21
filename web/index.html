@@ -88,6 +88,12 @@ body > header h1 { font-size: 16px; margin: 0; }
 body > header .status { margin-left: auto; color: var(--muted); font-size: 12px; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 6px; vertical-align: middle; }
 .dot.off { background: var(--bad); }
+.netq { display: inline-flex; align-items: center; flex-shrink: 0; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.netq[hidden], body:not(.term) .netq { display: none; }
+.netq .dot { background: var(--muted); margin-right: 4px; }
+.netq[data-quality="ok"] .dot { background: var(--ok); }
+.netq[data-quality="warn"] .dot { background: var(--warn); }
+.netq[data-quality="bad"] .dot { background: var(--bad); }
 main { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: calc(100vh - 50px); height: calc(var(--appH, 100dvh) - 50px); min-height: 0; }
 nav { border-right: 1px solid var(--line); padding: 12px; overflow-y: auto; overscroll-behavior: contain; position: sticky; top: 50px; height: calc(100vh - 50px); height: calc(var(--appH, 100dvh) - 50px); align-self: start; }
 nav h2 { font-size: 12px; color: var(--muted); font-weight: 600; margin: 14px 4px 6px; letter-spacing: .03em; }
@@ -836,6 +842,8 @@ body.drawer #drawer { transform: none; }
 	.seg button { padding: 4px 10px; }
 	#drawer { top: auto; left: 0; width: auto; max-width: none; height: 60vh; border-left: 0; border-top: 1px solid var(--line); border-radius: 12px 12px 0 0; transform: translateY(100%); }
 	body.term .status, body.term #fontSize { display: none; }
+	.netq .netroute, .netq .netstate { display: none; }
+	body.term .netq { margin-left: auto; }
 	.seg { flex-shrink: 0; }
 	body.term > header h1 { font-size: 13px; }
 	body > header { gap: 8px; }
@@ -887,6 +895,7 @@ try {
 		<button class="small" id="drawerBtn" data-t-title title="管家側欄" data-t>管家 ▸</button>
 	</div>
 	<span class="status" id="status"><span class="dot"></span><span data-t>連線中…</span></span>
+	<span class="netq" id="netq" hidden></span>
 	<button class="gear" id="gearBtn" type="button" data-t-title title="設定" data-t-aria-label aria-label="設定">⚙</button>
 </header>
 <section id="termView" hidden>
@@ -1816,6 +1825,106 @@ $("allCards").onchange = renderBoard;
 const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch {} };
 let fontSize = Number(pref("steward.font")) || 15;
 function xterm() { try { return $("term").contentWindow.term; } catch { return undefined; } }
+// ---------- 終端機心跳與連線品質 ----------
+const termNet = { heartbeat: false, info: null, ms: null, failed: false, reconnecting: false, id: 0, pending: null, check: null, misses: 0, reloadedAt: -Infinity, request: 0 };
+const termNetActive = () => document.body.classList.contains("term") && !document.hidden && navigator.onLine !== false;
+function renderTermNet() {
+	const el = $("netq"), ms = termNet.ms;
+	const peer = termNet.info?.client?.via === "tailscale" ? termNet.info.peer : null;
+	const relay = peer?.direct === false;
+	const route = peer?.direct === true ? tr("直連") : relay ? (peer.relay ? tr("中繼 {relay}", { relay: peer.relay }) : tr("中繼")) : "";
+	el.hidden = !document.body.classList.contains("term") || (!termNet.reconnecting && ms === null && !route && !termNet.failed);
+	el.dataset.quality = termNet.failed || ms > 400 ? "bad" : relay || (ms !== null && ms >= 150) || termNet.reconnecting ? "warn" : ms !== null ? "ok" : "";
+	const title = [];
+	if (relay) title.push(peer.relay
+		? tr("目前經 Tailscale 中繼伺服器({relay})轉送,延遲較高。換一個網路(例如從 Wi-Fi 換成行動網路)或關掉其他 VPN,常能打通直連。", { relay: peer.relay })
+		: tr("目前經 Tailscale 中繼伺服器轉送,延遲較高。換一個網路(例如從 Wi-Fi 換成行動網路)或關掉其他 VPN,常能打通直連。"));
+	else if (peer?.direct === true) title.push(tr("Tailscale 直連"));
+	if (ms !== null) title.push(tr("終端機來回延遲 {n}ms", { n: ms }));
+	el.title = termNet.reconnecting ? tr("重新連線中…") : title.join("\n");
+	el.innerHTML = `<span class="dot"></span>${termNet.reconnecting ? `<span class="netstate">${esc(tr("重新連線中…"))}</span>` : `${ms === null ? "" : `<span class="netms">${esc(tr("{n}ms", { n: ms }))}</span>`}${route ? `<span class="netroute">${esc(ms === null ? route : tr(" · {route}", { route }))}</span>` : ""}`}`;
+}
+async function readTermConnection() {
+	const request = ++termNet.request;
+	const info = await fetch("/api/connection", { cache: "no-store" }).then((r) => r.ok ? r.json() : null).catch(() => null);
+	if (request !== termNet.request) return;
+	termNet.info = info;
+	termNet.heartbeat = info?.termHeartbeat === true;
+	if (!termNet.heartbeat) { termNet.ms = null; termNet.failed = false; termNet.misses = 0; }
+	renderTermNet();
+}
+function termPing(timeoutMs) {
+	const t = xterm();
+	if (!termNet.heartbeat || !t?.element || typeof t.input !== "function" || termWaiting()) {
+		clog("term-ping", { ms: null, ok: false });
+		return Promise.resolve(null);
+	}
+	if (termNet.pending?.t === t) return termNet.pending.promise;
+	termNet.pending?.finish(null);
+	const id = String(++termNet.id), started = performance.now();
+	let finish;
+	const promise = new Promise((resolve) => {
+		const timer = setTimeout(() => finish(null), timeoutMs);
+		finish = (ms) => {
+			if (termNet.pending?.id !== id) return;
+			clearTimeout(timer);
+			termNet.pending = null;
+			if (termNet.heartbeat && xterm() === t && termNetActive()) {
+				termNet.failed = ms === null;
+				if (ms !== null) { termNet.ms = ms; termNet.reconnecting = false; }
+				renderTermNet();
+			}
+			clog("term-ping", { ms, ok: ms !== null });
+			resolve(ms);
+		};
+	});
+	termNet.pending = { id, t, started, promise, finish };
+	try { hookClipboard(); t.input("\x1b]7777;steward-ping;" + id + "\x07", false); } catch { finish(null); }
+	return promise;
+}
+function stopTermCheck() {
+	termNet.check = null;
+	termNet.pending?.finish(null);
+	termNet.misses = 0;
+}
+function reloadTerm(why) {
+	if (Date.now() - termNet.reloadedAt < 10000) return false;
+	termNet.reloadedAt = Date.now();
+	stopTermCheck();
+	termNet.ms = null; termNet.failed = true; termNet.reconnecting = true;
+	renderTermNet();
+	clog("term-reload", { why });
+	$("term").src = "/terminal/";
+	return true;
+}
+async function checkTermHeartbeat(foreground = false) {
+	if (!termNetActive() || !termNet.heartbeat) return;
+	if (foreground && termNet.check && !termNet.check.foreground) stopTermCheck();
+	if (termNet.check) return;
+	const check = { foreground };
+	termNet.check = check;
+	try {
+		if (foreground) await new Promise((resolve) => setTimeout(resolve, 300));
+		if (termNet.check !== check || !termNetActive() || !termNet.heartbeat) return;
+		if (termWaiting()) { reconnectTerm(true); return; }
+		const t = xterm(), ms = await termPing(foreground ? 3000 : 5000);
+		if (termNet.check !== check || !termNetActive() || !termNet.heartbeat || xterm() !== t) return;
+		if (ms !== null) { termNet.misses = 0; return; }
+		if (termWaiting()) { reconnectTerm(true); return; }
+		if (foreground || ++termNet.misses >= 2) reloadTerm(foreground ? "foreground" : "heartbeat");
+	} finally { if (termNet.check === check) termNet.check = null; }
+}
+function termForeground() {
+	if (document.hidden) return;
+	const supported = termNet.heartbeat, ready = readTermConnection();
+	if (supported) checkTermHeartbeat(true);
+	else ready.then(() => checkTermHeartbeat(true));
+}
+window.termNetMode = (term, wasTerm) => {
+	if (!term) stopTermCheck();
+	renderTermNet();
+	if (term && !wasTerm) readTermConnection();
+};
 // ---------- 終端機斷線自動重連 ----------
 // ttyd 斷線後只要中途出過錯(手機切到別的 app、鎖螢幕、換網路)或被正常關掉(herdr 更新),就停在「Press ⏎ to Reconnect」等人按 Enter。
 // 這裡替使用者按:終端機畫面看得到、有網路時才按;一直連不上就拉長間隔(1、3、10、30 秒),伺服器掛了也不會一直打。
@@ -1829,6 +1938,7 @@ function termWaiting() {
 function reconnectTerm(now = false) {
 	if (!document.body.classList.contains("term") || document.hidden || navigator.onLine === false) return;
 	if (!termWaiting()) {
+		if (!termNet.heartbeat && termNet.reconnecting && xterm()?.element) { termNet.reconnecting = false; termNet.failed = false; renderTermNet(); }
 		// 連著超過 15 秒才把失敗次數歸零(剛連上又馬上斷的不算)
 		if (!termReconnect.okSince) termReconnect.okSince = Date.now();
 		else if (Date.now() - termReconnect.okSince > 15000) termReconnect.tries = 0;
@@ -1841,18 +1951,26 @@ function reconnectTerm(now = false) {
 	termReconnect.tries++;
 	const t = xterm();
 	if (termReconnect.tries <= 2 && t?.textarea) {
+		termNet.reconnecting = true; renderTermNet();
+		clog("term-reload", { why: "waiting-enter" });
 		const ev = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true });
 		// xterm 看 keyCode 判斷 Enter(建構子不能直接給)
 		Object.defineProperty(ev, "keyCode", { get: () => 13 });
 		Object.defineProperty(ev, "which", { get: () => 13 });
 		t.textarea.dispatchEvent(ev);
 	} else {
-		$("term").src = "/terminal/";
+		reloadTerm("waiting");
 	}
 }
 setInterval(reconnectTerm, 1000);
+setInterval(() => checkTermHeartbeat(), 15000);
+setInterval(() => { if (!document.hidden) readTermConnection(); }, 30000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => reconnectTerm(true), 400); });
 addEventListener("online", () => setTimeout(() => reconnectTerm(true), 400));
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopTermCheck(); else termForeground(); });
+addEventListener("pageshow", termForeground);
+addEventListener("online", termForeground);
+// ---------- 終端機心跳與連線品質結束 ----------
 // ---------- 手機鍵盤:畫面高度跟著「鍵盤上方看得到的高度」走 ----------
 // 鍵盤打開:整個 App 縮到鍵盤上方(終端機最下面的輸入列不會被擋住);收起:高度自動回來。
 // iOS 叫出鍵盤時會把頁面往上推,整頁不能捲所以自己回不來:每次都移回頂端。
@@ -2840,6 +2958,7 @@ document.addEventListener("contextmenu", (e) => {
 	const p = state.projects.find((x) => x.id === pm.dataset.pmenu);
 	if (p) projMenu(p, e.clientX, e.clientY);
 });
+// ---------- 終端機輸出與剪貼簿掛鉤 ----------
 function hookClipboard() {
 	const win = $("term").contentWindow;
 	const t = xterm();
@@ -2855,6 +2974,14 @@ function hookClipboard() {
 	};
 	t.parser.registerOscHandler(0, onTitle);
 	t.parser.registerOscHandler(2, onTitle);
+	// ---------- 終端機心跳回覆 ----------
+	t.parser.registerOscHandler(7777, (data) => {
+		const m = /^steward-pong;([0-9]{1,16})$/.exec(data), p = termNet.pending;
+		if (m && p?.id === m[1] && p.t === t && xterm() === t) p.finish(Math.max(0, Math.round(performance.now() - p.started)));
+		return true;
+	});
+	if (termNet.reconnecting) setTimeout(() => checkTermHeartbeat(), 300);
+	// ---------- 終端機心跳回覆結束 ----------
 	hookTermMods(t);
 	// ttyd 每次連上(含重連)都會把伺服器端的 fontSize=15 套回終端機,蓋掉這裡選的大小。
 	// 套用後 ttyd 會重算欄數而觸發 resize:這時發現大小不對就改回來。
@@ -2927,6 +3054,7 @@ function hookClipboard() {
 		return true;
 	});
 }
+// ---------- 終端機輸出與剪貼簿掛鉤結束 ----------
 function imageFiles(dt) {
 	const out = [];
 	for (const i of dt?.items || []) if (i.kind === "file" && i.type.startsWith("image/")) { const f = i.getAsFile(); if (f) out.push(f); }
@@ -3089,6 +3217,7 @@ function setMode(mode, opts = {}) {
 	const wasTerm = document.body.classList.contains("term");
 	document.body.classList.toggle("term", term);
 	document.body.classList.toggle("code", code);
+	window.termNetMode?.(term, wasTerm);
 	$("termView").hidden = !term;
 	$("codeView").hidden = !code;
 	ballPanelResize.reanchor();
