@@ -2097,7 +2097,12 @@ window.termKeys = {
 		toast(tr("點一下終端機叫出鍵盤"));
 		return true;
 	},
-	paste: (text) => xterm()?.paste(text),
+	paste(text) {
+		const t = xterm();
+		clog("native-paste", { len: String(text ?? "").length, term: !!t });
+		if (!t) return toast(tr("終端機還沒連上,貼不進去"));
+		t.paste(text);
+	},
 	pasteImage(base64, type) {
 		const t = xterm();
 		if (!t) return;

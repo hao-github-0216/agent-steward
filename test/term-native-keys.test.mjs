@@ -44,7 +44,7 @@ function setup({ native = true, inApp = true } = {}) {
 		navigator: { vibrate: () => vibrations++ },
 		setTimeout: () => 1, setInterval: () => 1, clearTimeout() {}, clearInterval() {},
 		pasteImages: (t, files) => { assert.equal(t, terminal); images.push(...files); },
-		toast: (message) => toasts.push(message), tr: (key, values) => values ? `${key}:${values.n}` : key,
+		toast: (message) => toasts.push(message), tr: (key, values) => values ? `${key}:${values.n}` : key, clog() {},
 		fontSize: 14, atob, File, Uint8Array,
 	});
 	context.window = context;
