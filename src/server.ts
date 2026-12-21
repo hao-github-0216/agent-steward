@@ -2,6 +2,8 @@
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { pathInside, SERVICE, serviceHint } from "./platform.ts";
 import { connect as netConnect } from "node:net";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import type { Duplex } from "node:stream";
 import { appendFileSync, closeSync, mkdirSync, openSync, statSync as fileStat } from "node:fs";
 import { authorize, authorizeTerminal, authAllowed, currentSetupCode, hasDesktopToken, hasLocalToken, hasPassword, hasSetupCode, isPureLocal, listSessions, lock, login, logout, recordAuthFailure, revokeOthers, revokeSession, setPassword, unlock, unlockSession, issueSession } from "./terminal-auth.ts";
@@ -105,8 +107,42 @@ function header(req: IncomingMessage, name: string): string | undefined {
 }
 
 function send(res: ServerResponse, status: number, data: unknown, type = "application/json; charset=utf-8") {
-	res.writeHead(status, { "content-type": type, "cache-control": "no-store" });
-	res.end(typeof data === "string" || Buffer.isBuffer(data) ? data : JSON.stringify(data));
+	const body = typeof data === "string" || Buffer.isBuffer(data) ? data : JSON.stringify(data);
+	const headers: Record<string, string> = { "content-type": type, "cache-control": "no-store" };
+	const out = maybeGzip(res, headers, body);
+	res.writeHead(status, headers);
+	res.end(out);
+}
+
+/** 文字類回應超過 1KB、而且瀏覽器接受 gzip 時壓縮(海外連回來時傳輸量是主要延遲)。 */
+function maybeGzip(res: ServerResponse, headers: Record<string, string>, body: string | Buffer, cached?: Buffer): string | Buffer {
+	const accepts = /\bgzip\b/.test(String(res.req?.headers["accept-encoding"] ?? ""));
+	const textual = /^(text\/|application\/(json|javascript)|image\/svg)/.test(headers["content-type"] ?? "");
+	if (!textual || Buffer.byteLength(body) < 1024) return body;
+	res.setHeader("vary", "accept-encoding");
+	if (!accepts) return body;
+	res.setHeader("content-encoding", "gzip");
+	return cached ?? gzipSync(body, { level: 6 });
+}
+
+const gzipCache = new Map<string, Buffer>();
+/** 網頁與 /web 檔:帶 ETag 讓瀏覽器留著,每次只確認有沒有改,沒改就回 304 不重傳。 */
+function sendCacheable(req: IncomingMessage, res: ServerResponse, body: string | Buffer, type: string) {
+	const tag = `W/"${createHash("sha1").update(body).digest("base64url").slice(0, 22)}"`;
+	const headers: Record<string, string> = { "content-type": type, "cache-control": "private, no-cache", etag: tag };
+	if (header(req, "if-none-match") === tag) {
+		res.writeHead(304, { "cache-control": headers["cache-control"], etag: tag, vary: "accept-encoding" });
+		return res.end();
+	}
+	let gz = gzipCache.get(tag);
+	if (!gz && Buffer.byteLength(body) >= 1024) {
+		gz = gzipSync(body, { level: 9 });
+		if (gzipCache.size > 64) gzipCache.clear();
+		gzipCache.set(tag, gz);
+	}
+	const out = maybeGzip(res, headers, body, gz);
+	res.writeHead(200, headers);
+	res.end(out);
 }
 
 /** 設定改變後在背景重新套用桌面整合,輸出留在資料目錄。 */
@@ -1014,13 +1050,13 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				// 從 http 打開時要轉去的 https 網址(設定檔裡的對外網址)
 				const lang = settings().ui.lang;
 				const html = readFileSync(join(WEB_DIR, "index.html"), "utf8").replace("__STEWARD_PUBLIC_URL__", JSON.stringify(publicUrl()).slice(1, -1));
-				return send(res, 200, renderIndex(html, lang, lang === "en" ? readEnTable() : null), "text/html; charset=utf-8");
+				return sendCacheable(req, res, renderIndex(html, lang, lang === "en" ? readEnTable() : null), "text/html; charset=utf-8");
 			}
 			if (req.method === "GET" && path.startsWith("/web/")) {
 				const f = join(WEB_DIR, path.slice(5).replace(/\.\./g, ""));
 				if (!existsSync(f)) return send(res, 404, { error: "not found" });
 				const type = f.endsWith(".js") ? "text/javascript" : f.endsWith(".css") ? "text/css" : "application/octet-stream";
-				return send(res, 200, readFileSync(f), type);
+				return sendCacheable(req, res, readFileSync(f), type);
 			}
 			if (path === "/api/events") {
 				res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
