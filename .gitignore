@@ -2,3 +2,5 @@ node_modules
 *.tmp
 .claude/worktrees/
 spike/
+ios-native/Vendor/Mosh.xcframework/
+ios-native/.mosh-build/

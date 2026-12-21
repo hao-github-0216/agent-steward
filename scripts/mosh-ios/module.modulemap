@@ -1,0 +1,4 @@
+module Mosh {
+    header "MoshClient.h"
+    export *
+}

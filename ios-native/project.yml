@@ -34,6 +34,8 @@ targets:
         buildPhase: resources
       - path: Shared/WatchProtocol.swift
     dependencies:
+      - framework: Vendor/Mosh.xcframework
+        embed: false
       - package: SwiftMath
       - target: StewardNotify
         embed: true
@@ -47,6 +49,8 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2" # iPhone + iPad
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: Steward/Steward.entitlements
+        CLANG_ENABLE_MODULES: YES
+        OTHER_LDFLAGS: ["$(inherited)", "-lc++", "-lz"]
     scheme:
       testTargets:
         - StewardTests
