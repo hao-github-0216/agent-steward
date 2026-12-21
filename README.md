@@ -165,6 +165,6 @@ sh scripts/deploy.sh
 
 ## 授權
 
-[GNU GPL 第 3 版或之後的版本](LICENSE)(GPL-3.0-or-later)。你可以自由使用、修改和散布；散布修改過的版本時，也要用同樣的授權公開原始碼。
+[GNU GPL 第 3 版或之後的版本](LICENSE)(GPL-3.0-or-later,著作權聲明見 [COPYRIGHT](COPYRIGHT))。你可以自由使用、修改和散布；散布修改過的版本時，也要用同樣的授權公開原始碼。
 
 2026-12-21 以前的版本是 MIT 授權，已經發布的那些版本仍然適用 MIT。App 內附的元件各自沿用原本的授權，見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

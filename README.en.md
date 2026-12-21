@@ -164,6 +164,6 @@ herdr comes from [hao-github-0216/herdr](https://github.com/hao-github-0216/herd
 
 ## License
 
-[GNU GPL version 3 or later](LICENSE) (GPL-3.0-or-later). You may use, modify, and share it freely; if you distribute a modified version, you must release its source code under the same license.
+[GNU GPL version 3 or later](LICENSE) (GPL-3.0-or-later; copyright notice in [COPYRIGHT](COPYRIGHT)). You may use, modify, and share it freely; if you distribute a modified version, you must release its source code under the same license.
 
 Releases published before 2026-12-21 were MIT-licensed, and those releases stay under MIT. Components bundled in the App keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
