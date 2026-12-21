@@ -1,4 +1,9 @@
 {
+	"mosh(App 的終端機用)": "mosh (for the app terminal)",
+	"可用": "Available",
+	"沒有安裝": "Not installed",
+	"這個平台不支援": "Not supported on this platform",
+	"macOS 用 {command};Linux 用系統套件管理員安裝 mosh。": "On macOS, run {command}. On Linux, install mosh with your system package manager.",
 	"本機請求沒帶權杖,下一版會擋": "This local request has no token. The next version will block it.",
 	"首次設定碼:{code}": "Initial setup code: {code}",
 	"有人一直輸錯管家密碼,密碼登入暫停 15 分鐘": "Repeated incorrect steward passwords. Password sign-in is paused for 15 minutes.",

@@ -2593,6 +2593,8 @@ function renderSettings() {
 			<h4>${tr("Tailscale 遠端存取")}</h4>
 			<div class="hint">${detected.tailscale ? tr("從任何地方經 Tailscale 連進來,有 https 網址(手機複製貼上才能用)。經 Tailscale 連進來也要用管理密碼登入。") : tr("這台電腦沒有偵測到 Tailscale。裝好並登入 Tailscale 後,這裡就能開啟。")}</div>
 			<label><input type="checkbox" id="tsToggle" ${s.access.tailscale.enabled ? "checked" : ""} ${detected.tailscale ? "" : "disabled"}> ${tr("開啟 Tailscale 遠端存取{value}", { value: s.access.tailscale.enabled && s.server.publicUrl ? `:<a href="${esc(s.server.publicUrl)}" target="_blank">${esc(s.server.publicUrl)}</a>` : "" })}</label>
+			<div class="row"><span>${tr("mosh(App 的終端機用)")}</span><span id="moshStatus" class="hint">${tr("讀取中…")}</span></div>
+			<div id="moshInstallHint" class="hint" hidden>${tr("macOS 用 {command};Linux 用系統套件管理員安裝 mosh。", { command: "<code>brew install mosh</code>" })}</div>
 			<h4>${tr("區網存取")}</h4>
 			<div class="hint">${tr("同一個 Wi-Fi 的裝置可以打開專案管家,要用管理密碼登入{n}。改了要重新啟動管家才生效。", { n: detected.lanIps?.length ? tr(",網址:{value}", { value: detected.lanIps.map((ip) => `http://${ip}:${detected.port}/`).join(tr("、")) }) : "" })}</div>
 			<label><input type="checkbox" data-k="access.lan.enabled" ${s.access.lan.enabled ? "checked" : ""} ${setState.auth?.hasPassword ? "" : "disabled"}> ${tr("開啟區網存取{value}", { value: setState.auth?.hasPassword ? "" : tr("(先設定管理密碼)") })}</label>
@@ -2659,7 +2661,18 @@ function renderSettings() {
 	m.querySelectorAll('input[name="nk"]').forEach((r) => (r.onchange = () => m.querySelectorAll("[data-show]").forEach((d) => (d.hidden = d.dataset.show !== r.value))));
 	if (wz == null) $("setSave").onclick = () => saveSettings();
 	// ---- 存取 ----
-	if (tab === "access") bindAccessAuth();
+	if (tab === "access") {
+		bindAccessAuth();
+		const box = $("moshStatus"), hint = $("moshInstallHint");
+		fetch("/api/mosh/status").then(async (r) => {
+			if (!r.ok) throw new Error("mosh status unavailable");
+			return r.json();
+		}).then((status) => {
+			if ($("moshStatus") !== box) return;
+			box.textContent = status.platform === "ok" ? tr("可用") : status.platform === "unsupported" ? tr("這個平台不支援") : tr("沒有安裝");
+			hint.hidden = status.platform !== "missing";
+		}).catch(() => { if ($("moshStatus") === box) box.textContent = tr("連不上管家"); });
+	}
 	$("pwSet")?.addEventListener("click", async () => {
 		const next = $("pwNew").value, next2 = $("pwNew2").value;
 		if (next !== next2) return toast(tr("兩次輸入的新密碼不一樣"));

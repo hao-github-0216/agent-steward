@@ -31,30 +31,48 @@ App(SwiftTerm 畫面 + mosh 用戶端)
 
 ## 伺服器端(專案管家)
 
+三個 `/api/mosh/` 路由都要登入、要解鎖,跟終端機 WebSocket 用同一套檢查。回應都帶 `cache-control: no-store`。
+
+### `GET /api/mosh/status`
+
+回傳 `{ available, platform, path?, host }`。`platform` 是 `unsupported`、`missing` 或 `ok`;找不到 tailnet IP 時,`host` 是 `null`。
+
 ### `POST /api/mosh/session`
 
-- 要登入、要解鎖,跟終端機 WebSocket 同一套檢查。
-- 啟動 `mosh-server new -s -c 256 -l LANG=en_US.UTF-8 -i <tailnet IP> -- <herdr>`。
-  - herdr 的路徑和環境變數跟 `src/terminal-runner.ts` 一樣:拿掉 `HERDR_*`、設 `VSCODE_IPC_HOOK_CLI`(讓 herdr 用 OSC 52 複製)、`COLORTERM=truecolor`。
-  - 環境變數加 `MOSH_SERVER_NETWORK_TMOUT=604800`,7 天沒聯絡就自己結束,不依賴使用者的 shell 設定。
-- 讀 `mosh-server` 印出的 `MOSH CONNECT <port> <key>`,回傳 `{ host, port, key }`。`host` 用專案管家已經知道的 tailnet IP。
-- 金鑰只經過 HTTPS 傳給已登入的 App,不寫進 log。
-- 每台裝置同時最多 3 個 mosh 工作階段;超過時結束最舊的一個。
-- 找不到 `mosh-server` 時回 501,App 改用網頁終端機。
+- 啟動 `mosh-server new -c 256 -l LANG=en_US.UTF-8 -i <tailnet IPv4> -- <herdr>`;不加 `-s`,也不省略 `-i`。
+  - herdr 的路徑用 `herdrBin()`。環境變數比照 `src/terminal-runner.ts`:拿掉所有 `HERDR_*`、設 `VSCODE_IPC_HOOK_CLI=steward-web-terminal`(讓 herdr 用 OSC 52 複製)、`COLORTERM=truecolor`。
+  - 加 `MOSH_SERVER_NETWORK_TMOUT=604800` 與 `MOSH_SERVER_SIGNAL_TMOUT=60`,不依賴使用者的 shell 設定。
+- 從 stdout 讀 `MOSH CONNECT <port> <key>`,從 stderr 的 `detached, pid = N` 讀背景程序 PID。啟動須在 10 秒內完成。
+- 成功回 200 `{ host, port, key }`。金鑰只在這個回應中傳給 App,不寫檔、不寫 log,也不放進錯誤訊息。
+- 不支援或沒有安裝時回 501 `{ error, reason: "unsupported" | "missing" }`;拿不到 tailnet IP 時回 503 `{ error, reason: "no-tailnet" }`;啟動失敗回 500,不附子程序的原始輸出。
 
-### mosh-server 從哪裡來
+### 工作階段的擁有者、限制與關閉
 
-| 平台 | 做法 |
+- owner 用登入檢查回傳的 session id;本機或桌面登入沒有 session 時,改用 user。
+- 同一個 owner 同時最多 3 個工作階段;建立第 4 個時,對最舊的程序送 SIGTERM。建立與關閉依序處理,避免同時請求超過上限。
+- 記憶體與 `<DATA_DIR>/run/mosh-sessions.json` 只存 `{ pid, port, owner, createdAt }`。檔案權限是 600,不含金鑰。管家重新啟動時會載入清單,不會因重新啟動而關閉仍在使用的工作階段。
+- 啟動時與工作階段操作、狀態查詢時,用 `process.kill(pid, 0)` 移除已經不存在的 PID。
+- 關閉或淘汰前,先執行 `ps -o command= -p <pid>`。只有指令的執行檔是 `mosh-server` 才送 SIGTERM;不是就只移除紀錄,不殺程序。
+- `POST /api/mosh/session/close` 的 body 是 `{ port }`,只能關閉自己的工作階段,回 200 `{ ok }`。沒有符合的紀錄時,`ok` 是 `false`;port 格式不正確時回 400。
+- 工作階段 log 只記 owner 前 8 碼、port、PID,不記金鑰。
+
+### mosh-server 與 tailnet IPv4 從哪裡來
+
+`STEWARD_MOSH_SERVER` 可以指定測試執行檔;有指定但檔案不存在時,視為沒有安裝。否則依序找 `/opt/homebrew/bin/mosh-server`、`/usr/local/bin/mosh-server`、`/usr/bin/mosh-server`。Windows 一律不支援。
+
+透過 `findTailscale()` 找 CLI,非同步執行 `tailscale ip -4`,逾時 3 秒,結果快取 60 秒。只取第一個 `100.64.0.0/10` 的 IPv4。測試可用 `STEWARD_MOSH_BIND=127.0.0.1`;這個覆寫只接受 tailnet IPv4 或 `127.0.0.1`,不接受 `0.0.0.0` 或其他介面。
+
+| 平台 | 沒有安裝時的提示 |
 |---|---|
-| macOS | 安裝程式用 Homebrew 裝 `mosh`(已經有 Homebrew 的話);沒有就在設定頁提示 |
-| Linux | 提示 `apt install mosh` 或對應的套件管理指令 |
-| Windows | 不支援(mosh-server 沒有原生 Windows 版),App 一律用網頁終端機 |
+| macOS | 用 Homebrew 執行 `brew install mosh` |
+| Linux | 用系統套件管理員安裝 `mosh` |
+| Windows | 這個平台不支援,App 用網頁終端機 |
 
-設定 → 遠端存取 加一列「mosh:可用 / 沒有安裝」,附安裝說明。
+設定 → 存取,在「Tailscale 遠端存取」區塊下面顯示「mosh(App 的終端機用):可用 / 沒有安裝 / 這個平台不支援」。狀態來自 `GET /api/mosh/status`,沒有安裝時附安裝說明。本階段不修改安裝程式。
 
 ### Tailscale ACL
 
-mosh 走 UDP 60000–61000(mosh 預設範圍,mosh-server 會自己挑沒人用的埠,跟 Moshi 同時用也不會衝突)。Tailscale ACL 如果有限制埠號,要把這段 UDP 開給自己的裝置。
+mosh 走 UDP 60000–61000(mosh 預設範圍,mosh-server 會自己挑沒人用的埠,跟 Moshi 同時用也不會衝突)。Tailscale ACL 如果有限制埠號,要把這段 UDP 開給自己的裝置。本階段只做伺服器程式與隔離測試,不更動正式環境的 ACL 或服務設定。
 
 ## App 端
 

@@ -23,6 +23,7 @@ import { stewardAuth } from "./auth-store.ts";
 import { buildLatex } from "./latex.ts";
 import { PasteError, savePastedImage } from "./term-paste.ts";
 import { bridgeTerminalSocket } from "./term-proxy.ts";
+import { closeMoshSession, MoshError, moshStatus, startMoshSession, tailnetIPv4 } from "./mosh.ts";
 import { findSnapPane, parseSnap, snapPrompt, terminalContext } from "./snap.ts";
 import { pluginEnabled, pluginList, removePluginFiles, togglePlugin } from "./plugins.ts";
 import { handleDav, officeEditing, officeLink, officeRestore, officeVersionFile, officeVersions } from "./office-dav.ts";
@@ -848,6 +849,27 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				const a = await authorize(req, { active: path !== "/api/events" });
 				if (!a.ok) return send(res, a.status, { error: a.reason, login: a.login });
 				if (!a.unlocked) return send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
+			}
+			// ---------- App 的 mosh 終端機:沿用 WebSocket 的登入與解鎖檢查 ----------
+			if (path.startsWith("/api/mosh/")) {
+				const auth = await authorizeTerminal(req);
+				if (!auth.ok) return send(res, auth.status, { error: auth.reason, login: auth.login });
+				if (!auth.unlocked) return send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
+				const owner = auth.session ?? auth.user;
+				try {
+					if (req.method === "GET" && path === "/api/mosh/status") return send(res, 200, { ...moshStatus(), host: await tailnetIPv4() ?? null });
+					if (req.method === "POST" && path === "/api/mosh/session") return send(res, 200, await startMoshSession(owner));
+					if (req.method === "POST" && path === "/api/mosh/session/close") {
+						const b = await body(req).catch(() => null);
+						if (!b || !Number.isInteger(b.port) || b.port < 1 || b.port > 65535) return send(res, 400, { error: "Invalid mosh port" });
+						return send(res, 200, { ok: await closeMoshSession(owner, b.port) });
+					}
+					return send(res, 404, { error: "not found" });
+				} catch (error) {
+					if (error instanceof MoshError && (error.reason === "unsupported" || error.reason === "missing")) return send(res, 501, { error: error.message, reason: error.reason });
+					if (error instanceof MoshError && error.reason === "no-tailnet") return send(res, 503, { error: error.message, reason: error.reason });
+					return send(res, 500, { error: "Unable to start or close mosh-server" });
+				}
 			}
 			// ---------- 程式碼模式(檔案 + git):會讀寫專案,套用和終端機一樣的身分檢查 ----------
 			const mc = path.match(/^\/api\/code\/([^/]+)\/(.+)$/);
