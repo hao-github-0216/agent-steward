@@ -17,6 +17,14 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if !model.isDemo {
+                    Section {
+                        NavigationLink { ServersSettingsView() } label: {
+                            Label("管家", systemImage: "server.rack")
+                        }
+                        .accessibilityIdentifier("settings-servers")
+                    }
+                }
                 Section("管家設定") {
                     ForEach(Self.webTabs, id: \.0) { t in
                         NavigationLink {

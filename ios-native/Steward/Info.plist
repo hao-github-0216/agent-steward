@@ -39,7 +39,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>拍照附在問管家的問題裡</string>
+	<string>拍照附在問管家的問題裡，或掃描 QR code 配對管家</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>用 Face ID 解鎖專案管家</string>
 	<key>NSLocalNetworkUsageDescription</key>

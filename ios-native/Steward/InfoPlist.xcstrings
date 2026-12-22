@@ -65,13 +65,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Take a photo to attach to your question for the steward"
+            "value" : "Take a photo to attach to your question, or scan a QR code to pair with Agent Steward"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "拍照附在問管家的問題裡"
+            "value" : "拍照附在問管家的問題裡，或掃描 QR code 配對管家"
           }
         }
       }

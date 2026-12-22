@@ -67,7 +67,14 @@ final class AppModel {
     }
 
     /// 管家網址存在 UserDefaults(key: serverURL);測試時可以用 `simctl spawn … defaults write` 先填好
-    private(set) var server: URL? = UserDefaults.standard.string(forKey: "serverURL").flatMap(API.normalize)
+    private let serverStore = ServerStore()
+    private(set) var server: URL?
+    var servers: [RememberedServer] { serverStore.servers }
+    private(set) var pairing = false
+    private(set) var pairingError: String?
+    private(set) var pairingNeedsTailscale = false
+    private(set) var pairingRequest: PairingLink?
+    private(set) var offlineNeedsTailscale = false
     private(set) var isDemo = UserDefaults.standard.bool(forKey: "isDemo") {
         didSet { UserDefaults.standard.set(isDemo, forKey: "isDemo") }
     }
@@ -207,6 +214,7 @@ final class AppModel {
     var api: API? { terminalKeysFixture ? nil : server.map { API(base: $0, worktree: codeWorktree?.id) } }
 
     init() {
+        server = serverStore.current
         if UserDefaults.standard.bool(forKey: "resetChatWindow") {
             UserDefaults.standard.removeObject(forKey: "chatWindowFrame")
             UserDefaults.standard.removeObject(forKey: "chatSheetFraction")
@@ -385,6 +393,9 @@ final class AppModel {
         appLock.reset()
         autoUnlockPending = false
         lockError = nil
+        offlineNeedsTailscale = false
+        pairingError = nil
+        pairingNeedsTailscale = false
         pendingURL = nil
         stopEvents()
         web.reset()
@@ -421,28 +432,92 @@ final class AppModel {
         if url.host == DemoData.baseURL.host { enterDemo(); return }
         if isDemo { leaveDemo() }
         if server != url { resetConnectionState() }
-        server = url
-        UserDefaults.standard.set(url.absoluteString, forKey: "serverURL")
+        serverStore.use(url)
+        server = serverStore.current
         phase = .checking
+    }
+
+    func beginAddingServer() {
+        if isDemo { leaveDemo() }
+        resetConnectionState()
+        phase = .setup
+    }
+
+    func renameServer(_ url: URL, to name: String) {
+        serverStore.rename(url, to: name)
+    }
+
+    func removeServer(_ url: URL) throws {
+        try DeviceKey(server: url).delete()
+        serverStore.remove(url)
+        if server == url {
+            resetConnectionState()
+            server = nil
+            phase = .setup
+        }
     }
 
     func forgetServer() {
         if isDemo { leaveDemo(); return }
-        if let server {
-            do { try DeviceKey(server: server).delete() }
-            catch { phase = .offline(error.localizedDescription); return }
-        }
+        guard let server else { phase = .setup; return }
+        do { try removeServer(server) }
+        catch { phase = .offline(error.localizedDescription) }
+    }
+
+    func pair(urls: [URL], code: String) async {
+        guard !pairing else { return }
         resetConnectionState()
-        server = nil
-        UserDefaults.standard.removeObject(forKey: "serverURL")
         phase = .setup
+        pairing = true
+        let revision = connectionRevision
+        let request = PairingLink(urls: urls, code: code)
+        pairingRequest = request
+        var serverError: String?
+        var connectionError: String?
+        var needsTailscale = false
+        for url in request.urls {
+            let api = API(base: url)
+            do {
+                try await api.redeemPairing(code: request.code, device: UIDevice.current.name)
+                guard connectionRevision == revision else { pairing = false; return }
+                setServer(url)
+                pairing = false
+                mode = .board
+                await finishLogin(api: api)
+                pairingRequest = nil
+                return
+            } catch {
+                guard connectionRevision == revision else { pairing = false; return }
+                if case APIError.transport = error {
+                    connectionError = error.localizedDescription
+                    needsTailscale = needsTailscale || TailscaleAddress.needsGuidance(url: url, error: error)
+                } else if case APIError.network = error {
+                    connectionError = error.localizedDescription
+                } else {
+                    serverError = serverError ?? error.localizedDescription
+                }
+            }
+        }
+        pairing = false
+        pairingError = serverError ?? connectionError ?? String(localized: "配對連結不完整，請重新掃描或手動輸入", bundle: AppLanguage.bundle)
+        pairingNeedsTailscale = serverError == nil && needsTailscale
+    }
+
+    func openPairingLink(_ url: URL) {
+        guard let request = PairingLink(url: url) else {
+            beginAddingServer()
+            pairingError = String(localized: "配對連結不完整，請重新掃描或手動輸入", bundle: AppLanguage.bundle)
+            return
+        }
+        Task { await pair(urls: request.urls, code: request.code) }
     }
 
     func connect() async {
-        if terminalKeysFixture { return }
+        if terminalKeysFixture || pairing { return }
         guard let api else { phase = .setup; return }
         connectionRevision += 1
         let revision = connectionRevision
+        offlineNeedsTailscale = false
         if phase != .ready { phase = .checking }
         do {
             let s = try await api.authStatus()
@@ -485,6 +560,7 @@ final class AppModel {
             phase = .needPassword(why)
         } catch {
             guard server == api.base, connectionRevision == revision else { return }
+            offlineNeedsTailscale = TailscaleAddress.needsGuidance(url: api.base, error: error)
             phase = .offline(error.localizedDescription)
         }
     }
@@ -576,12 +652,7 @@ final class AppModel {
             if status.authed { try await api.unlock(password: password) }
             else { try await api.login(password: password) }
             guard server == api.base else { return }
-            appLock.didUnlock()
-            if appLock.enabled, !isDemo {
-                do { try await registerDeviceIfNeeded(api: api) }
-                catch { Logger(subsystem: Bundle.main.bundleIdentifier ?? "Steward", category: "DeviceKey").error("Device registration failed: \(error.localizedDescription)") }
-            }
-            await connect()
+            await finishLogin(api: api)
         } catch APIError.locked(let why) {
             guard server == api.base else { return }
             lock(reason: why)
@@ -589,6 +660,16 @@ final class AppModel {
             guard server == api.base else { return }
             phase = .needPassword(error.localizedDescription)
         }
+    }
+
+    private func finishLogin(api: API) async {
+        appLock.didUnlock()
+        if appLock.enabled, !isDemo {
+            do { try await registerDeviceIfNeeded(api: api) }
+            catch { Logger(subsystem: Bundle.main.bundleIdentifier ?? "Steward", category: "DeviceKey").error("Device registration failed: \(error.localizedDescription)") }
+        }
+        guard server == api.base else { return }
+        await connect()
     }
 
     private func registerDeviceIfNeeded(api: API) async throws {
@@ -832,7 +913,14 @@ final class AppModel {
     /// agentsteward://project/<id>[/chat|/code|/terminal]、agentsteward://card/<id>、agentsteward://cards/<欄位>
     /// 工作卡終端機連結：agentsteward://card/<id>/terminal[?project=<id>]
     func open(_ url: URL) {
-        guard url.scheme == "agentsteward" else { return }
+        guard url.scheme?.lowercased() == "agentsteward" else { return }
+        switch url.host?.lowercased() {
+        case "pair":
+            openPairingLink(url)
+            return
+        default:
+            break
+        }
         guard phase == .ready else { pendingURL = url; return }
         let parts = url.pathComponents.filter { $0 != "/" }
         switch url.host() {

@@ -31,6 +31,7 @@ enum APIError: LocalizedError {
     case locked(String)
     case server(Int, String)
     case network(String)
+    case transport(URLError)
 
     var errorDescription: String? {
         switch self {
@@ -38,6 +39,7 @@ enum APIError: LocalizedError {
         case .needLogin(let why), .locked(let why): why
         case .server(let code, let msg): msg.isEmpty ? String(localized: "管家回應錯誤(\(code))", bundle: AppLanguage.bundle) : msg
         case .network(let msg): String(localized: "連不上管家:\(msg)", bundle: AppLanguage.bundle)
+        case .transport(let error): String(localized: "連不上管家:\(error.localizedDescription)", bundle: AppLanguage.bundle)
         }
     }
 }
@@ -106,6 +108,8 @@ struct API: MoshAPIClient {
         let resp: URLResponse
         do {
             (data, resp) = try await (slow ? Self.slowSession : Self.session).data(for: r)
+        } catch let error as URLError {
+            throw APIError.transport(error)
         } catch {
             throw APIError.network(error.localizedDescription)
         }
@@ -213,6 +217,13 @@ struct API: MoshAPIClient {
     func login(password: String) async throws {
         struct OK: Decodable { var ok: Bool? }
         let _: OK = try await call(request("api/auth/login", method: "POST", body: ["password": password]))
+    }
+
+    func redeemPairing(code: String, device: String) async throws {
+        struct OK: Decodable { let ok: Bool }
+        let result: OK = try await call(request("api/auth/pair/redeem", method: "POST",
+                                               body: ["code": PairingCode.normalize(code), "device": device]))
+        guard result.ok else { throw APIError.server(200, String(localized: "配對未完成，請再試一次", bundle: AppLanguage.bundle)) }
     }
 
     func unlock(password: String) async throws {

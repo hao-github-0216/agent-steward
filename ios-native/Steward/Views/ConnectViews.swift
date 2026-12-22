@@ -1,9 +1,13 @@
-// 連線相關畫面:第一次填管家網址、輸入管理密碼、連不上
+// 連線相關畫面:掃描配對、手動輸入、密碼登入與離線引導。
 import SwiftUI
 
 struct SetupView: View {
     @Environment(AppModel.self) private var model
     @State private var text = ""
+    @State private var code = ""
+    @State private var linkURLs: [URL] = []
+    @State private var manual = false
+    @State private var scanning = false
     @State private var error: String?
     @FocusState private var focused: Bool
 
@@ -21,19 +25,73 @@ struct SetupView: View {
                     .listRowBackground(Color.clear)
                 }
                 Section {
-                    TextField("https://你的電腦.xxxx.ts.net:8793/", text: $text)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .focused($focused)
-                        .submitLabel(.go)
-                        .onSubmit(save)
-                        .accessibilityIdentifier("server-url")
-                } header: {
-                    Text("管家網址")
+                    if PairingScanner.available {
+                        Button {
+                            focused = false
+                            scanning = true
+                        } label: {
+                            Label("掃描 QR code", systemImage: "qrcode.viewfinder")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("pairing-scan")
+                    } else {
+                        Label("這台裝置目前無法掃描，請手動輸入配對碼", systemImage: "qrcode")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("pairing-scan-unavailable")
+                    }
                 } footer: {
-                    Text(error ?? String(localized: "在電腦的專案管家「設定 → 遠端存取」可以看到 Tailscale 網址。手機要先連上 Tailscale。", bundle: AppLanguage.bundle))
-                        .foregroundStyle(error == nil ? Color.secondary : Color.red)
+                    Text("在電腦的管家「設定 → 遠端存取 → 新增手機或平板」取得 QR code 或配對碼。")
+                }
+                if model.pairing {
+                    Section { ProgressView("正在配對…").accessibilityIdentifier("pairing-progress") }
+                }
+                if let message = error ?? model.pairingError {
+                    Section {
+                        Text(message).foregroundStyle(.red).accessibilityIdentifier("pairing-error")
+                        if model.pairingNeedsTailscale {
+                            TailscaleGuidance(retry: retryPairing)
+                        } else if model.pairingRequest != nil {
+                            Button("再試一次", action: retryPairing)
+                                .accessibilityIdentifier("pairing-retry")
+                        }
+                    }
+                }
+                Section {
+                    DisclosureGroup(isExpanded: $manual) {
+                        TextField("https://你的電腦.xxxx.ts.net:8793/", text: $text)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focused)
+                            .submitLabel(.go)
+                            .onSubmit(save)
+                            .onChange(of: text) { previous, value in
+                                if value.count > previous.count + 1 { readLink(value) }
+                                else if value != linkURLs.first?.absoluteString { linkURLs = [] }
+                            }
+                            .accessibilityIdentifier("server-url")
+                        TextField("配對碼（選填）", text: $code)
+                            .onChange(of: code) { _, value in
+                                let formatted = PairingCode.display(value)
+                                if code != formatted { code = formatted }
+                            }
+                            .keyboardType(.asciiCapable)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .textContentType(.oneTimeCode)
+                            .submitLabel(.go)
+                            .onSubmit(save)
+                            .accessibilityIdentifier("pairing-code")
+                        Button("連線", action: save)
+                            .frame(maxWidth: .infinity)
+                            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .accessibilityIdentifier("pairing-connect")
+                    } label: {
+                        Text("手動輸入").accessibilityIdentifier("pairing-manual")
+                    }
+                } footer: {
+                    if manual { Text("配對碼留空時，會改用管理密碼登入。也可以直接貼上配對連結。") }
                 }
                 Section {
                     Button("先看示範") {
@@ -47,24 +105,68 @@ struct SetupView: View {
                 } footer: {
                     Text("不用連管家，用範例資料看看各個畫面")
                 }
-                Section {
-                    Button("連線", action: save)
-                        .frame(maxWidth: .infinity)
-                        .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .disabled(model.pairing)
+            .toolbar {
+                if model.server != nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { Task { await model.connect() } }.disabled(model.pairing)
+                    }
                 }
             }
-            .onAppear { text = model.server?.absoluteString ?? "" }
+            .sheet(isPresented: $scanning) {
+                NavigationStack {
+                    PairingScanner { url in
+                        scanning = false
+                        model.openPairingLink(url)
+                    } onFailure: { message in
+                        scanning = false
+                        error = message
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+                    .navigationTitle("掃描 QR code")
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { scanning = false } } }
+                }
+            }
         }
     }
 
+    private func readLink(_ value: String) {
+        guard let url = URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let link = PairingLink(url: url) else {
+            if value != linkURLs.first?.absoluteString { linkURLs = [] }
+            return
+        }
+        linkURLs = link.urls
+        code = PairingCode.display(link.code)
+        text = link.urls[0].absoluteString
+    }
+
     private func save() {
+        focused = false
+        if let url = URL(string: text), url.scheme?.lowercased() == "agentsteward" {
+            error = nil
+            model.openPairingLink(url)
+            return
+        }
         guard let url = API.normalize(text) else {
             error = String(localized: "網址看起來不對,例如 https://my-mac.tail1234.ts.net:8793/", bundle: AppLanguage.bundle)
             return
         }
         error = nil
-        model.setServer(url)
-        Task { await model.connect() }
+        if !PairingCode.normalize(code).isEmpty {
+            let urls = linkURLs.isEmpty ? [url] : linkURLs
+            Task { await model.pair(urls: urls, code: code) }
+        } else {
+            model.setServer(url)
+            Task { await model.connect() }
+        }
+    }
+
+    private func retryPairing() {
+        guard let request = model.pairingRequest else { return }
+        error = nil
+        Task { await model.pair(urls: request.urls, code: request.code) }
     }
 }
 
@@ -114,15 +216,43 @@ struct OfflineView: View {
     let reason: String
 
     var body: some View {
-        ContentUnavailableView {
-            Label("連不上管家", systemImage: "wifi.exclamationmark")
-        } description: {
-            Text("\(reason)\n\n電腦有開著嗎?手機的 Tailscale 有連上嗎?")
-        } actions: {
-            Button("再試一次") { Task { await model.connect() } }
-                .buttonStyle(.borderedProminent)
-            Button("更換管家網址") { model.forgetServer() }
+        ScrollView {
+            ContentUnavailableView {
+                Label("連不上管家", systemImage: "wifi.exclamationmark")
+            } description: {
+                if model.offlineNeedsTailscale { Text(reason) }
+                else { Text("\(reason)\n\n電腦有開著嗎?手機的 Tailscale 有連上嗎?") }
+            } actions: {
+                if model.offlineNeedsTailscale {
+                    TailscaleGuidance { Task { await model.connect() } }
+                } else {
+                    Button("再試一次") { Task { await model.connect() } }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button("更換管家網址") { model.forgetServer() }
+            }
         }
+    }
+}
+
+struct TailscaleGuidance: View {
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("這台手機要先安裝 Tailscale，並登入跟電腦同一個帳號")
+                .font(.headline)
+            Text("1. 從 App Store 安裝 Tailscale")
+            Text("2. 登入跟電腦同一個 Tailscale 帳號")
+            Text("3. 開啟 Tailscale 連線，再回來重試")
+            Link("到 App Store 安裝 Tailscale", destination: URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!)
+                .accessibilityIdentifier("tailscale-app-store")
+            Button("再試一次", action: retry)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("tailscale-retry")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tailscale-guide")
     }
 }
 

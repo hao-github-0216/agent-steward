@@ -1,6 +1,363 @@
 {
   "sourceLanguage": "zh-Hant",
   "strings": {
+    "掃描 QR code": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan QR code"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "掃描 QR code"
+          }
+        }
+      }
+    },
+    "這台裝置目前無法掃描，請手動輸入配對碼": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning is unavailable on this device. Enter the pairing code manually."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這台裝置目前無法掃描，請手動輸入配對碼"
+          }
+        }
+      }
+    },
+    "在電腦的管家「設定 → 遠端存取 → 新增手機或平板」取得 QR code 或配對碼。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On your computer, open Settings → Remote access → Add phone or tablet in Agent Steward to get a QR code or pairing code."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在電腦的管家「設定 → 遠端存取 → 新增手機或平板」取得 QR code 或配對碼。"
+          }
+        }
+      }
+    },
+    "正在配對…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pairing…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在配對…"
+          }
+        }
+      }
+    },
+    "手動輸入": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter manually"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手動輸入"
+          }
+        }
+      }
+    },
+    "配對碼（選填）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pairing code (optional)"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配對碼（選填）"
+          }
+        }
+      }
+    },
+    "配對碼留空時，會改用管理密碼登入。也可以直接貼上配對連結。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leave the pairing code blank to sign in with the administrator password. You can also paste the full pairing link."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配對碼留空時，會改用管理密碼登入。也可以直接貼上配對連結。"
+          }
+        }
+      }
+    },
+    "配對未完成，請再試一次": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pairing did not finish. Please try again."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配對未完成，請再試一次"
+          }
+        }
+      }
+    },
+    "配對連結不完整，請重新掃描或手動輸入": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The pairing link is incomplete. Scan it again or enter the details manually."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配對連結不完整，請重新掃描或手動輸入"
+          }
+        }
+      }
+    },
+    "無法開啟相機，請允許相機權限或手動輸入配對碼": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot open the camera. Allow camera access or enter the pairing code manually."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法開啟相機，請允許相機權限或手動輸入配對碼"
+          }
+        }
+      }
+    },
+    "這台手機要先安裝 Tailscale，並登入跟電腦同一個帳號": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install Tailscale on this phone and sign in with the same account as your computer."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這台手機要先安裝 Tailscale，並登入跟電腦同一個帳號"
+          }
+        }
+      }
+    },
+    "1. 從 App Store 安裝 Tailscale": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. Install Tailscale from the App Store."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. 從 App Store 安裝 Tailscale"
+          }
+        }
+      }
+    },
+    "2. 登入跟電腦同一個 Tailscale 帳號": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. Sign in with the same Tailscale account as your computer."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. 登入跟電腦同一個 Tailscale 帳號"
+          }
+        }
+      }
+    },
+    "3. 開啟 Tailscale 連線，再回來重試": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3. Turn on the Tailscale connection, then return here and try again."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3. 開啟 Tailscale 連線，再回來重試"
+          }
+        }
+      }
+    },
+    "到 App Store 安裝 Tailscale": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Get Tailscale on the App Store"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到 App Store 安裝 Tailscale"
+          }
+        }
+      }
+    },
+    "使用中": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用中"
+          }
+        }
+      }
+    },
+    "區網連線（未加密）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local network connection (unencrypted)"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "區網連線（未加密）"
+          }
+        }
+      }
+    },
+    "新增管家": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add steward"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新增管家"
+          }
+        }
+      }
+    },
+    "點選管家即可切換；向右滑動可以改名，向左滑動可以移除這台管家與裝置金鑰。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap a steward to switch. Swipe right to rename it, or swipe left to remove it and its device key."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "點選管家即可切換；向右滑動可以改名，向左滑動可以移除這台管家與裝置金鑰。"
+          }
+        }
+      }
+    },
+    "管家名稱": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steward name"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管家名稱"
+          }
+        }
+      }
+    },
+    "無法移除管家": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot remove steward"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法移除管家"
+          }
+        }
+      }
+    },
     "授權": {
       "extractionState": "manual",
       "localizations": {
