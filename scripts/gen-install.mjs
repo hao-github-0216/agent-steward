@@ -42,8 +42,11 @@ function renderShell() {
 	}
 	lines.push('\t\t*) printf \'%s\' "$1" ;;', "\tesac", "}", 't() { _key=$1; shift; printf "$(msg "$_key")" "$@"; }', 'tl() { t "$@"; printf \'\\n\'; }');
 	const localized = [];
+	lines.push(`OPTIONAL_COMPONENTS=${shellQuote(components.filter((c) => c.optional).map((c) => c.id).join(" "))}`);
 	for (const component of components) {
 		const id = shellName(component.id);
+		if (component.optional) lines.push(`${id}_OPTIONAL=1`);
+		if (component.platforms) lines.push(`${id}_PLATFORMS=${shellQuote(component.platforms.join(" "))}`);
 		for (const field of ["repo", "tag", "version", "license", "home"]) {
 			if (component[field] !== undefined) lines.push(`${id}_${shellName(field)}=${shellQuote(component[field])}`);
 		}
@@ -66,7 +69,30 @@ function renderShell() {
 		}
 		lines.push("\t\t\t;;");
 	}
-	lines.push("\tesac", "}", end);
+	lines.push("\tesac", "}");
+	const mosh = components.find((c) => c.id === "mosh");
+	if (mosh) {
+		if (mosh.source.macos !== "brew" || mosh.source.linux !== "apt/dnf") throw new Error("mosh: unsupported package manager");
+		lines.push(`plan_mosh() {
+	without mosh && return 0
+	case " $MOSH_PLATFORMS " in *" $PLATFORM "*) ;; *) return 0 ;; esac
+	if [ "$PLATFORM" = macos ]; then
+		if [ -n "$BREW" ]; then tl plan_mosh_brew; else tl mosh_no_brew; fi
+	elif command -v apt-get >/dev/null 2>&1; then tl mosh_manual 'sudo apt-get install mosh'
+	elif command -v dnf >/dev/null 2>&1; then tl mosh_manual 'sudo dnf install mosh'
+	else tl mosh_no_manager
+	fi
+}
+install_mosh() {
+	without mosh && return 0
+	if [ "$PLATFORM" = macos ] && [ -n "$BREW" ]; then
+		say mosh_brew
+		"$BREW" install mosh >/dev/null || warn mosh_failed
+	else plan_mosh
+	fi
+}`);
+	}
+	lines.push(end);
 	return lines.join("\n");
 }
 

@@ -13,6 +13,39 @@ agent-steward itself is released under the GNU General Public License, version 3
 | [ttyd](https://github.com/tsl0922/ttyd) | 1.7.7 (Linux and Windows; macOS uses Homebrew) | MIT ([full text](licenses/ttyd-LICENSE.txt)) | github.com/tsl0922/ttyd releases |
 | npm dependencies of agent-steward | as locked in `package-lock.json` | see each package | registry.npmjs.org |
 
+## JavaScript bundled with the web interface
+
+The pairing dialog generates QR codes locally in the browser with **qrcode-generator 2.0.4** by Kazuhiko Arase, licensed under the MIT License. The bundled file is [`web/vendor/qrcode.js`](web/vendor/qrcode.js), copied without changes from `package/dist/qrcode.js` in the official npm release, obtained with `npm pack qrcode-generator@2.0.4 --ignore-scripts`. The browser does not download this library from a CDN or send the pairing link to a QR service.
+
+- Upstream: https://github.com/kazuhikoarase/qrcode-generator
+- Official npm archive: https://registry.npmjs.org/qrcode-generator/-/qrcode-generator-2.0.4.tgz
+- SHA-256 of the npm archive: `02e2e18a99a90b02dad940851f59b7c3c5fd1ab79cbdece8595cb06328878159`
+- SHA-256 of `web/vendor/qrcode.js`: `79ec86f82856005b1c887905cfccfcfbec3821ca61c7fd5a952faa5f778f791c`
+
+中文說明：配對對話框使用 Kazuhiko Arase 的 qrcode-generator 2.0.4，在瀏覽器本地產生 QR code。此元件採 MIT 授權，檔案直接取自 npm 官方發佈套件，沒有修改。瀏覽器不會從 CDN 下載此元件，也不會把配對連結送到外部 QR 服務。上方列出來源與 SHA-256。
+
+### qrcode-generator — MIT License
+
+Copyright (c) 2009 Kazuhiko Arase
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
 ## Components downloaded only when you turn on a plugin
 
 | Component | Version | License | Downloaded from |

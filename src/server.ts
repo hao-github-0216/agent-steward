@@ -8,6 +8,7 @@ import type { Duplex } from "node:stream";
 import { appendFileSync, closeSync, mkdirSync, openSync, statSync as fileStat } from "node:fs";
 import { authorize, authorizeTerminal, authAllowed, clientAddress, currentSetupCode, hasDesktopToken, hasLocalToken, hasPassword, hasSetupCode, isPureLocal, listSessions, lock, login, logout, recordAuthFailure, revokeOthers, revokeSession, sessionLive, setPassword, unlock, unlockSession, issueSession } from "./terminal-auth.ts";
 import { addCredential, addDeviceKey, hasCredentialFor, hasDeviceKey, hostIsIp, listCredentials, listDeviceKeys, newChallenge, removeCredential, removeDeviceKey, userId as webauthnUserId, verifyDeviceLogin, verifyLogin, verifyRegistration } from "./webauthn.ts";
+import { normalizePairingCode, PairingCodes } from "./pairing.ts";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { networkInterfaces } from "node:os";
 import { getCurrent, getSession, putCurrent, putSession } from "./code-session.ts";
@@ -24,6 +25,7 @@ import { buildLatex } from "./latex.ts";
 import { PasteError, savePastedImage } from "./term-paste.ts";
 import { bridgeTerminalSocket } from "./term-proxy.ts";
 import { closeMoshSession, closeMoshSessionsWhere, MoshError, moshStatus, startMoshSession, tailnetIPv4 } from "./mosh.ts";
+import { checkMoshUpdate, upgradeMosh } from "./mosh-update.ts";
 import { findSnapPane, parseSnap, snapPrompt, terminalContext } from "./snap.ts";
 import { pluginEnabled, pluginList, removePluginFiles, togglePlugin } from "./plugins.ts";
 import { handleDav, officeEditing, officeLink, officeRestore, officeVersionFile, officeVersions } from "./office-dav.ts";
@@ -607,6 +609,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 		}
 	};
 
+	const pairing = new PairingCodes();
 	const warnedPaths = new Set<string>();
 	const warnOnce = (path: string): true => {
 		if (!warnedPaths.has(path)) {
@@ -719,6 +722,42 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				if (req.method === "POST" && (path === "/api/auth/unlock" || path === "/api/auth/lock")) {
 					const r = path === "/api/auth/unlock" ? unlock(req, String((await body(req)).password ?? "")) : lock(req);
 					return r.ok ? send(res, 200, { ok: true }) : send(res, r.status, { error: r.error, login: r.login });
+				}
+				if (req.method === "POST" && path === "/api/auth/pair") {
+					if (!hasLocalToken(req) && !(await requireUnlocked(req, res))) return;
+					const s = settings();
+					const urls = {
+						...(s.access.tailscale.enabled && s.server.publicUrl ? { tailscale: s.server.publicUrl } : {}),
+						...(s.access.lan.enabled ? { lan: lanIps().map((ip) => `http://${ip}:${PORT}/`) } : {}),
+					};
+					const targets = [...(urls.tailscale ? [urls.tailscale] : []), ...(urls.lan ?? [])];
+					if (!targets.length) return send(res, 409, { error: tr("請先開啟 Tailscale 或區網存取,再新增手機或平板"), needs: "remote-access" });
+					const p = pairing.generate();
+					const query = new URLSearchParams({ c: p.code });
+					for (const target of targets) query.append("u", target);
+					console.log(`[pair] ${p.code.slice(0, 2)} created`);
+					return send(res, 200, { ...p, urls, link: `agentsteward://pair?${query}` });
+				}
+				if (req.method === "GET" && path === "/api/auth/pair/status") {
+					if (!hasLocalToken(req) && !(await requireUnlocked(req, res))) return;
+					return send(res, 200, pairing.status());
+				}
+				if (req.method === "POST" && path === "/api/auth/pair/redeem") {
+					const denied = authAllowed(req);
+					if (denied) return send(res, denied.status, { error: denied.error });
+					const b = await body(req);
+					const code = String(b?.code ?? "");
+					const device = [...String(b?.device ?? "").trim()].slice(0, 40).join("") || tr("裝置");
+					const prefix = normalizePairingCode(code).replace(/[^0-9A-Z]/g, "").slice(0, 2);
+					if (!pairing.redeem(code, device)) {
+						recordAuthFailure(req);
+						console.log(`[pair] ${prefix} failed`);
+						return send(res, 401, { error: tr("配對碼不正確或已失效,請重新產生配對碼") });
+					}
+					const r = issueSession(req, "pairing", device);
+					console.log(`[pair] ${prefix} paired`);
+					res.writeHead(200, { "content-type": "application/json; charset=utf-8", "set-cookie": r.cookie, "cache-control": "no-store" });
+					return res.end(JSON.stringify({ ok: true }));
 				}
 				if (req.method === "POST" && path === "/api/auth/device/register") {
 					if (!(await requireUnlocked(req, res))) return;
@@ -872,7 +911,15 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				if (!auth.unlocked) return send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
 				const owner = auth.session ?? auth.user;
 				try {
-					if (req.method === "GET" && path === "/api/mosh/status") return send(res, 200, { ...moshStatus(), host: await tailnetIPv4() ?? null });
+					if (req.method === "GET" && path === "/api/mosh/status") return send(res, 200, { ...await moshStatus(), host: await tailnetIPv4() ?? null });
+					if (req.method === "GET" && path === "/api/mosh/update") return send(res, 200, await checkMoshUpdate(url.searchParams.get("force") === "1"));
+					if (req.method === "POST" && path === "/api/mosh/upgrade") {
+						if (!await requireUnlocked(req, res)) return;
+						const input = await body(req).catch(() => null);
+						if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length) return send(res, 400, { error: tr("mosh 更新不接受參數") });
+						const result = await upgradeMosh();
+						return send(res, result.ok ? 200 : 409, result);
+					}
 					if (req.method === "POST" && path === "/api/mosh/session") return send(res, 200, await startMoshSession(owner));
 					if (req.method === "POST" && path === "/api/mosh/session/close") {
 						const b = await body(req).catch(() => null);

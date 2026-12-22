@@ -155,6 +155,25 @@
       }
     },
     {
+      "id": "mosh",
+      "name": {
+        "zh-TW": "mosh（選用，App 原生終端機）",
+        "en": "mosh (optional, native app terminal)"
+      },
+      "optional": true,
+      "platforms": ["macos", "linux"],
+      "license": "GPL-3.0-or-later",
+      "home": "https://mosh.org",
+      "source": {
+        "macos": "brew",
+        "linux": "apt/dnf"
+      },
+      "size": {
+        "zh-TW": "依系統套件管理員而定",
+        "en": "Varies by system package manager"
+      }
+    },
+    {
       "id": "uv",
       "name": {
         "zh-TW": "uv（Python 套件管理工具）",

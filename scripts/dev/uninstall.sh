@@ -36,7 +36,7 @@ msg() {
   --from DIR       從本機原始碼安裝（必填）
   --yes, -y        不再詢問是否開始安裝
   --dry-run        只列出計畫，不做改動
-  --without=a,b    不安裝指定元件（herdr、terminal、herdr-config、autostart、open、brew-node）
+  --without=a,b    不安裝指定元件（herdr、terminal、herdr-config、autostart、open、brew-node、mosh）
   --lang zh-TW|en  指定訊息語言
   --readd-herdr-key  把你之前拿掉的 herdr 資料夾導覽快捷鍵加回來
   --skip-herdr     不下載 herdr，沿用你自己編的版本
@@ -47,7 +47,7 @@ msg() {
   --from DIR       Install local source (required)
   --yes, -y        Skip installation confirmation
   --dry-run        Show the plan without making changes
-  --without=a,b    Omit components (herdr, terminal, herdr-config, autostart, open, brew-node)
+  --without=a,b    Omit components (herdr, terminal, herdr-config, autostart, open, brew-node, mosh)
   --lang zh-TW|en  Set the message language
   --readd-herdr-key  Restore the herdr folder-navigation shortcut you removed
   --skip-herdr     Don'\''t download herdr; use your own build
@@ -82,6 +82,22 @@ Example: sh scripts/dev/install.sh --from . --yes --without=autostart,open' ;;
 		'en:plan_ttyd') printf '%s' '  ttyd (web terminal)   %s   github.com/tsl0922/ttyd (MIT)' ;;
 		'zh-TW:plan_ttyd_brew') printf '%s' '  macOS：會執行 brew install ttyd（Homebrew）' ;;
 		'en:plan_ttyd_brew') printf '%s' '  macOS: run brew install ttyd (Homebrew)' ;;
+		'zh-TW:plan_mosh_brew') printf '%s' '  mosh（選用，預設安裝）：會執行 brew install mosh（Homebrew）；可用 --without=mosh 跳過。' ;;
+		'en:plan_mosh_brew') printf '%s' '  mosh (optional, installed by default): run brew install mosh (Homebrew); skip with --without=mosh.' ;;
+		'zh-TW:mosh_no_brew') printf '%s' '  mosh：沒有 Homebrew，先略過。不會自動安裝 Homebrew；裝好後可執行 brew install mosh。' ;;
+		'en:mosh_no_brew') printf '%s' '  mosh: skipped because Homebrew is unavailable. Homebrew will not be installed; once it is available, run brew install mosh.' ;;
+		'zh-TW:mosh_manual') printf '%s' '  mosh：系統套件需要管理員權限，請自行執行：%s（安裝程式不會執行 sudo）。' ;;
+		'en:mosh_manual') printf '%s' '  mosh: the system package needs administrator privileges. Run this yourself: %s (the installer will not run sudo).' ;;
+		'zh-TW:mosh_no_manager') printf '%s' '  mosh：找不到 apt-get 或 dnf，請用系統套件管理員自行安裝 mosh。' ;;
+		'en:mosh_no_manager') printf '%s' '  mosh: apt-get and dnf were not found. Install mosh with your system package manager.' ;;
+		'zh-TW:mosh_brew') printf '%s' '安裝 mosh（Homebrew）' ;;
+		'en:mosh_brew') printf '%s' 'Installing mosh (Homebrew)' ;;
+		'zh-TW:mosh_failed') printf '%s' 'mosh 安裝失敗，App 可先使用網頁終端機；之後請自行執行 brew install mosh。' ;;
+		'en:mosh_failed') printf '%s' 'mosh installation failed. Use the web terminal in the app for now, then run brew install mosh yourself.' ;;
+		'zh-TW:component_mosh') printf '%s' 'mosh（選用，App 原生終端機）' ;;
+		'en:component_mosh') printf '%s' 'mosh (optional, native app terminal)' ;;
+		'zh-TW:consequence_mosh') printf '%s' '預設安裝；關掉後，App 改用網頁終端機。移除管家時不會移除系統的 mosh 套件。' ;;
+		'en:consequence_mosh') printf '%s' 'Installed by default. Without it, the app uses the web terminal. Uninstalling agent-steward leaves the system mosh package in place.' ;;
 		'zh-TW:plan_ttyd_no_brew') printf '%s' '  macOS：ttyd 需要 Homebrew；沒有 Homebrew 時先略過，不會自動安裝 Homebrew。' ;;
 		'en:plan_ttyd_no_brew') printf '%s' '  macOS: ttyd requires Homebrew; skip it if Homebrew is unavailable. Homebrew will not be installed.' ;;
 		'zh-TW:plan_places') printf '%s' '會放東西的地方：' ;;
@@ -321,6 +337,7 @@ Example: sh scripts/dev/install.sh --from . --yes --without=autostart,open' ;;
 }
 t() { _key=$1; shift; printf "$(msg "$_key")" "$@"; }
 tl() { t "$@"; printf '\n'; }
+OPTIONAL_COMPONENTS='mosh'
 APP_LICENSE='MIT'
 APP_HOME='https://github.com/hao-github-0216/agent-steward'
 NODE_VERSION='24.22.2'
@@ -383,6 +400,12 @@ TTYD_MACOS_UNIVERSAL_SHA256='b15956c9c34b9a38cce8e5d16afd438db9095fcf9e127053d6e
 TTYD_SOURCE_LINUX='https://github.com/tsl0922/ttyd/releases/download/1.7.7/'
 TTYD_SOURCE_MACOS='brew'
 TTYD_SOURCE_WINDOWS='https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.win32.exe'
+MOSH_OPTIONAL=1
+MOSH_PLATFORMS='macos linux'
+MOSH_LICENSE='GPL-3.0-or-later'
+MOSH_HOME='https://mosh.org'
+MOSH_SOURCE_MACOS='brew'
+MOSH_SOURCE_LINUX='apt/dnf'
 UV_REPO='astral-sh/uv'
 UV_VERSION='0.13.7'
 UV_LICENSE='MIT OR Apache-2.0'
@@ -441,6 +464,8 @@ component_data() {
 			SIZE_HERDR='約 10 MB'
 			TTYD_NAME='ttyd（網頁終端機）'
 			SIZE_TTYD='約 2 MB'
+			MOSH_NAME='mosh（選用，App 原生終端機）'
+			SIZE_MOSH='依系統套件管理員而定'
 			UV_NAME='uv（Python 套件管理工具）'
 			SIZE_UV='約 20 MB'
 			TINYTEX_NAME='TinyTeX'
@@ -461,6 +486,8 @@ component_data() {
 			SIZE_HERDR='~10 MB'
 			TTYD_NAME='ttyd (web terminal)'
 			SIZE_TTYD='~2 MB'
+			MOSH_NAME='mosh (optional, native app terminal)'
+			SIZE_MOSH='Varies by system package manager'
 			UV_NAME='uv (Python package manager)'
 			SIZE_UV='~20 MB'
 			TINYTEX_NAME='TinyTeX'
@@ -471,6 +498,24 @@ component_data() {
 			SIZE_PYTHON_PACKAGES='~300 MB (including Python)'
 			;;
 	esac
+}
+plan_mosh() {
+	without mosh && return 0
+	case " $MOSH_PLATFORMS " in *" $PLATFORM "*) ;; *) return 0 ;; esac
+	if [ "$PLATFORM" = macos ]; then
+		if [ -n "$BREW" ]; then tl plan_mosh_brew; else tl mosh_no_brew; fi
+	elif command -v apt-get >/dev/null 2>&1; then tl mosh_manual 'sudo apt-get install mosh'
+	elif command -v dnf >/dev/null 2>&1; then tl mosh_manual 'sudo dnf install mosh'
+	else tl mosh_no_manager
+	fi
+}
+install_mosh() {
+	without mosh && return 0
+	if [ "$PLATFORM" = macos ] && [ -n "$BREW" ]; then
+		say mosh_brew
+		"$BREW" install mosh >/dev/null || warn mosh_failed
+	else plan_mosh
+	fi
 }
 # ---- generated: end ----
 ROOT="$HOME/.agent-steward"

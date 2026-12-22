@@ -47,6 +47,10 @@ function fakeServer(t, { plainSleep = false, failure = false, timeout = false } 
 	const counter = join(dir, "counter"), pids = join(dir, "pids");
 	writeFileSync(path, `#!/bin/sh
 set -eu
+if [ "\${1:-}" = "--version" ]; then
+printf '%s\\n' 'mosh-server (mosh 1.4.0) [build mosh 1.4.0]'
+exit 0
+fi
 n=0
 if test -f ${quote(counter)}; then read -r n < ${quote(counter)}; fi
 port=$((60123+n))
@@ -91,10 +95,10 @@ test("Windows reports mosh as unsupported", { skip: process.platform !== "win32"
 	assert.deepEqual(moshStatus(), { available: false, platform: "unsupported" });
 });
 
-test("mosh executable override and Windows unsupported status", unix, (t) => {
+test("mosh executable override and Windows unsupported status", unix, async (t) => {
 	const { path } = useFake(t);
 	assert.equal(moshServerPath(), path);
-	assert.deepEqual(moshStatus(), { available: true, platform: "ok", path });
+	assert.deepEqual(await moshStatus(), { available: true, platform: "ok", path, version: "1.4.0", source: "other" });
 	process.env.STEWARD_MOSH_SERVER = join(HOME, "missing-server");
 	assert.equal(moshServerPath(), undefined);
 	assert.deepEqual(moshStatus(), { available: false, platform: "missing" });
@@ -299,7 +303,7 @@ test("API requires sign-in and unlock, returns status/session, and enforces sess
 	let r = await api.request("/api/mosh/status", { cookie });
 	assert.equal(r.status, 200);
 	assert.equal(r.headers.get("cache-control"), "no-store");
-	assert.deepEqual(await r.json(), { available: true, platform: "ok", path: fake.path, host: "127.0.0.1" });
+	assert.deepEqual(await r.json(), { available: true, platform: "ok", path: fake.path, version: "1.4.0", source: "other", host: "127.0.0.1" });
 	r = await api.request("/api/mosh/session", { method: "POST", cookie, body: {} });
 	assert.equal(r.status, 200);
 	assert.equal(r.headers.get("cache-control"), "no-store");

@@ -3,6 +3,7 @@
 <head>
 <script>window.STEWARD_LANG="__STEWARD_LANG__";window.STEWARD_EN=__STEWARD_EN__;</script>
 <script src="/web/i18n.js"></script>
+<script src="/web/vendor/qrcode.js"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <title data-t>專案管家</title>
@@ -44,6 +45,13 @@ body > header h1 { font-size: 16px; margin: 0; }
 .login-box { border: 1px solid var(--line, rgba(127,127,127,.3)); border-radius: 8px; padding: 10px 12px; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
 .login-box[hidden] { display: none; }
 .login-code { font: 600 26px/1.2 ui-monospace, Menlo, monospace; letter-spacing: 3px; padding: 6px 0; user-select: all; }
+.modal.pairmodal { z-index: 71; }
+.modal.pairmodal .box { width: min(520px, 100%); }
+.pair-qr { width: min(280px, 100%); margin: 0 auto; background: #fff; }
+.pair-qr svg { display: block; width: 100%; height: auto; }
+.pair-code { text-align: center; }
+.pair-urls { display: flex; flex-direction: column; gap: 6px; }
+#pairStatus { overflow-wrap: anywhere; }
 .login-box .row { display: flex; gap: 6px; align-items: center; }
 .login-box .row input { flex: 1; min-width: 0; }
 .login-box .row button { flex: 0 0 auto; }
@@ -1236,7 +1244,9 @@ document.addEventListener("visibilitychange", async () => {
 let firstLoad = true;
 async function load() {
 	try {
-		state = await fetch("/api/board").then((r) => r.json());
+		const r = await fetch("/api/board");
+		if (!r.ok) throw new Error(`board ${r.status}`);
+		state = await r.json();
 		syncSetupBanner(state.setup);
 		const w = state.watcher || {};
 		$("status").innerHTML = `<span class="dot ${w.lastError ? "off" : ""}"></span>${w.lastError ? esc(w.lastError) : tr("監看 {n} 個 agent 窗格", { n: w.panes?.length ?? 0 })}`;
@@ -2244,7 +2254,7 @@ function applyFont() {
 // herdr 拖曳選取放開後用 OSC 52 要外層終端機寫剪貼簿;ttyd 的 xterm.js 沒處理 52,這裡補上。
 // ---------- 設定 ----------
 let setState = null; // { s: 目前的設定, detected, tab }
-const SET_TABS = [["general", tr("一般")], ["ai", tr("AI 接口")], ["routing", tr("路由")], ["agents", "Agent"], ["access", tr("存取")], ["notify", tr("推播")], ["plugins", tr("外掛")], ["about", tr("關於")]];
+const SET_TABS = [["general", tr("一般")], ["ai", tr("AI 接口")], ["routing", tr("路由")], ["agents", "Agent"], ["access", tr("遠端存取")], ["notify", tr("推播")], ["plugins", tr("外掛")], ["about", tr("關於")]];
 let setAgents = null;
 // 第一次設定精靈:[分頁, 標題, 說明]
 const WIZ = [
@@ -2253,11 +2263,12 @@ const WIZ = [
 	["ai", tr("AI 接口"), tr("管家自己也要用 AI(聊天、整理進度、檢查提案)。至少接上一個:貼上 API 金鑰,或填自架模型的網址;儲存後會自動幫每項工作挑好模型(「路由」分頁可以改)。")],
 	["agents", "Agent", tr("勾選要接上專案管家的 agent:它們開工時會讀到專案進度,做完會回報給管家。")],
 	["plugins", tr("外掛"), tr("要用哪些額外功能?打開的話會自動下載需要的軟體(不需要管理員權限),之後也可以在設定 → 外掛 開關。電腦上已經有的(例如 MacTeX)會直接沿用。")],
-	["access", tr("密碼與遠端存取"), tr("只在這台電腦用的話,這一步可以直接按「完成」。要從手機或其他電腦連進來,先設定管理密碼,再開啟 Tailscale 或區網存取。")],
+	["access", tr("密碼與遠端存取"), tr("只在這台電腦用的話,這一步可以直接按「完成」。要從手機或其他電腦連進來,先設定管理密碼,再開啟 Tailscale 或區網存取。") + " " + tr("之後可以在 設定 → 遠端存取 掃碼加手機。")],
 ];
 let setUpdate = null; // GET /api/settings/update 的結果
 let setPlugins = null; // GET /api/settings/plugins
 let plugTimer = null;
+let moshUpgradeRunning = false;
 async function loadSetPlugins() { const r = await fetch("/api/settings/plugins").then((x) => x.json()).catch(() => null); setPlugins = r?.plugins || []; }
 const PLUG_STATUS = { ready: tr("可以用"), system: tr("沿用電腦上的"), installed: tr("已安裝"), missing: tr("還沒安裝"), installing: tr("安裝中") };
 function pluginsPane() {
@@ -2482,7 +2493,78 @@ async function openSettings(tab = "general", wizard = false) {
 	m.hidden = false;
 	renderSettings();
 }
-function closeSettings() { $("setModal")?.remove(); setState = null; if (inApp()) toApp({ type: "settingsClosed" }); }
+function closeSettings() { closePairingDialog(); $("setModal")?.remove(); setState = null; if (inApp()) toApp({ type: "settingsClosed" }); }
+let pairCleanup = null;
+function closePairingDialog() { pairCleanup?.(); }
+function openPairingDialog(onPaired) {
+	closePairingDialog();
+	const previousFocus = document.activeElement;
+	const m = document.createElement("div");
+	m.id = "pairModal"; m.className = "modal pairmodal";
+	m.innerHTML = `<div class="box" role="dialog" aria-modal="true" aria-labelledby="pairTitle">
+		<div class="mhead"><h3 id="pairTitle">${tr("新增手機或平板")}</h3><button class="small" data-pair-close>${tr("關閉")}</button></div>
+		<div class="mbody"><div class="hint">${tr("用手機或平板上的專案管家 App 掃描 QR code,或手動輸入網址與配對碼。不需要輸入管理密碼。")}</div><div id="pairContent"></div><div id="pairStatus" role="status" aria-live="polite"></div></div>
+		<div class="mfoot"><button class="small primary" id="pairRegenerate">${tr("重新產生")}</button></div>
+	</div>`;
+	document.body.appendChild(m);
+	let pollTimer, countdownTimer, controller, generation = 0;
+	const stop = () => { clearInterval(pollTimer); clearInterval(countdownTimer); controller?.abort(); };
+	const close = () => { generation++; stop(); m.remove(); pairCleanup = null; previousFocus?.focus(); };
+	pairCleanup = close;
+	m.querySelector("[data-pair-close]").onclick = close;
+	m.addEventListener("click", (e) => { if (e.target === m) close(); });
+	const content = m.querySelector("#pairContent"), status = m.querySelector("#pairStatus"), regenerate = m.querySelector("#pairRegenerate");
+	const finish = (message) => { stop(); content.replaceChildren(); status.textContent = message; regenerate.disabled = false; };
+	const generate = async () => {
+		stop();
+		const current = ++generation;
+		controller = new AbortController();
+		const signal = controller.signal;
+		regenerate.disabled = true;
+		content.replaceChildren(); status.textContent = tr("讀取中…");
+		try {
+			const response = await fetch("/api/auth/pair", { method: "POST", signal });
+			const pair = await response.json();
+			if (generation !== current || !m.isConnected) return;
+			if (!response.ok) {
+				const message = response.status === 409 && pair.needs === "remote-access" ? tr("請先開啟 Tailscale 或區網存取,再新增手機或平板") : pair.error || tr("設定失敗");
+				return finish(message);
+			}
+			const qr = qrcode(0, "M");
+			qr.addData(pair.link); qr.make();
+			const urls = [...(pair.urls.tailscale ? [pair.urls.tailscale] : []), ...(pair.urls.lan || [])];
+			content.innerHTML = `<div class="pair-qr" role="img" aria-label="${esc(tr("配對 QR code"))}">${qr.createSvgTag({ cellSize: 4, margin: 16, scalable: true })}</div>
+				<div class="pair-code"><div class="hint">${tr("配對碼")}</div><div class="login-code" id="pairCode">${esc(pair.display)}</div></div>
+				<label class="field">${tr("網址")}<div class="pair-urls">${urls.map((url) => `<input type="text" readonly aria-label="${esc(tr("網址"))}" value="${esc(url)}">`).join("")}</div></label>`;
+			const countdown = () => {
+				const seconds = Math.max(0, Math.ceil((pair.expiresAt - Date.now()) / 1000));
+				status.textContent = seconds ? tr("配對碼將在 {time} 後失效", { time: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` }) : tr("配對碼已失效,請重新產生");
+			};
+			countdown();
+			countdownTimer = setInterval(countdown, 1000);
+			let polling = false;
+			pollTimer = setInterval(async () => {
+				if (polling) return;
+				polling = true;
+				try {
+					const response = await fetch("/api/auth/pair/status", { signal });
+					const result = await response.json();
+					if (generation !== current || !m.isConnected) return;
+					if (!response.ok) return finish(result.error || tr("設定失敗"));
+					if (!result.active && result.paired) {
+						finish(tr("已連上:{device}", { device: result.paired.device }));
+						onPaired?.();
+					} else if (!result.active || result.expiresAt !== pair.expiresAt) finish(tr("配對碼已失效,請重新產生"));
+				} catch { if (generation === current && m.isConnected) finish(tr("連不上管家")); }
+				finally { polling = false; }
+			}, 2000);
+			regenerate.disabled = false;
+		} catch { if (generation === current && m.isConnected) finish(tr("連不上管家")); }
+	};
+	regenerate.onclick = generate;
+	m.querySelector("[data-pair-close]").focus();
+	generate();
+}
 const lines = (v) => String(v || "").split("\n").map((x) => x.trim()).filter(Boolean);
 function renderSettings() {
 	const { s, detected, tab } = setState;
@@ -2524,7 +2606,7 @@ function renderSettings() {
 		try {
 			const { sessions } = await authRequest("/api/auth/sessions", undefined, "GET");
 			if ($("sessionList") !== box) return;
-			const how = { password: tr("密碼"), passkey: "Touch ID", device: tr("裝置") };
+			const how = { password: tr("密碼"), passkey: "Touch ID", device: tr("裝置"), pairing: tr("配對") };
 			box.innerHTML = sessions.map((s) => `<div class="pending"><b>${esc(how[s.how] || s.how)}${s.current ? ` · ${tr("這個瀏覽器")}` : ""}</b><span>${esc(s.device)}</span><span title="${esc(s.ua)}">${esc(String(s.ua || "").slice(0, 100))}</span><span>${tr("最後使用:{time}", { time: esc(ago(s.lastUsedAt)) })}</span><button class="small" data-session-delete="${esc(s.id)}">${tr("登出")}</button></div>`).join("") || tr("尚無紀錄");
 			box.querySelectorAll("[data-session-delete]").forEach((b) => { b.onclick = async () => {
 				b.disabled = true;
@@ -2538,6 +2620,7 @@ function renderSettings() {
 	}
 	function bindAccessAuth() {
 		loadAccessCredentials(); loadAccessSessions();
+		$("pairAdd")?.addEventListener("click", () => openPairingDialog(loadAccessSessions));
 		$("passkeyAdd")?.addEventListener("click", async (e) => {
 			const button = e.currentTarget;
 			const name = $("passkeyName").value.trim() || passkeyDeviceName();
@@ -2593,11 +2676,17 @@ function renderSettings() {
 			<h4>${tr("Tailscale 遠端存取")}</h4>
 			<div class="hint">${detected.tailscale ? tr("從任何地方經 Tailscale 連進來,有 https 網址(手機複製貼上才能用)。經 Tailscale 連進來也要用管理密碼登入。") : tr("這台電腦沒有偵測到 Tailscale。裝好並登入 Tailscale 後,這裡就能開啟。")}</div>
 			<label><input type="checkbox" id="tsToggle" ${s.access.tailscale.enabled ? "checked" : ""} ${detected.tailscale ? "" : "disabled"}> ${tr("開啟 Tailscale 遠端存取{value}", { value: s.access.tailscale.enabled && s.server.publicUrl ? `:<a href="${esc(s.server.publicUrl)}" target="_blank">${esc(s.server.publicUrl)}</a>` : "" })}</label>
-			<div class="row"><span>${tr("mosh(App 的終端機用)")}</span><span id="moshStatus" class="hint">${tr("讀取中…")}</span></div>
-			<div id="moshInstallHint" class="hint" hidden>${tr("macOS 用 {command};Linux 用系統套件管理員安裝 mosh。", { command: "<code>brew install mosh</code>" })}</div>
+			<div id="moshSettings">
+				<div class="row"><span>${tr("mosh(App 的終端機用)")}</span><span id="moshStatus" class="hint">${tr("讀取中…")}</span><button type="button" class="small" id="moshUpgrade" hidden>${tr("更新")}</button></div>
+				<div id="moshInstallHint" class="hint" hidden>${tr("macOS 用 {command};Linux 用系統套件管理員安裝 mosh。", { command: "<code>brew install mosh</code>" })}</div>
+				<div id="moshUpdateHint" class="hint" role="status"></div>
+				<div id="moshCommandRow" hidden><div class="row"><input type="text" id="moshCommand" readonly aria-label="${esc(tr("mosh 更新指令"))}"><button type="button" class="small" id="moshCopy">${tr("複製指令")}</button></div></div>
+				<div id="moshReconnectHint" class="hint" hidden>${tr("已開著的 mosh 連線要重新連線才會用新版")}</div>
+			</div>
 			<h4>${tr("區網存取")}</h4>
 			<div class="hint">${tr("同一個 Wi-Fi 的裝置可以打開專案管家,要用管理密碼登入{n}。改了要重新啟動管家才生效。", { n: detected.lanIps?.length ? tr(",網址:{value}", { value: detected.lanIps.map((ip) => `http://${ip}:${detected.port}/`).join(tr("、")) }) : "" })}</div>
 			<label><input type="checkbox" data-k="access.lan.enabled" ${s.access.lan.enabled ? "checked" : ""} ${setState.auth?.hasPassword ? "" : "disabled"}> ${tr("開啟區網存取{value}", { value: setState.auth?.hasPassword ? "" : tr("(先設定管理密碼)") })}</label>
+			<div><button class="small primary" id="pairAdd">${tr("新增手機或平板")}</button></div>
 			<details><summary class="hint">${tr("進階")}</summary>
 				<label class="field">${tr("對外網址(推播訊息裡的連結;從 http 打開時會轉到這個 https 網址)")}<input type="text" data-k="server.publicUrl" value="${esc(s.server.publicUrl)}" placeholder="${esc(tr("空白 = http://127.0.0.1:{port}/", { port: s.server.port }))}"></label>
 				<div class="row">
@@ -2663,15 +2752,57 @@ function renderSettings() {
 	// ---- 存取 ----
 	if (tab === "access") {
 		bindAccessAuth();
-		const box = $("moshStatus"), hint = $("moshInstallHint");
-		fetch("/api/mosh/status").then(async (r) => {
-			if (!r.ok) throw new Error("mosh status unavailable");
-			return r.json();
-		}).then((status) => {
-			if ($("moshStatus") !== box) return;
-			box.textContent = status.platform === "ok" ? tr("可用") : status.platform === "unsupported" ? tr("這個平台不支援") : tr("沒有安裝");
+		const box = $("moshStatus"), hint = $("moshInstallHint"), updateHint = $("moshUpdateHint"), button = $("moshUpgrade");
+		const current = () => $("moshStatus") === box;
+		const loadMosh = async () => {
+			const r = await fetch("/api/mosh/status");
+			if (!r.ok) throw new Error(tr("連不上管家"));
+			const status = await r.json();
+			if (!current()) return;
+			const source = { brew: "Homebrew", apt: "apt", dnf: "dnf", other: tr("其他來源") }[status.source] || tr("其他來源");
+			box.textContent = status.platform === "ok" ? tr("可用 · {version} ({source})", { version: status.version || tr("版本不明"), source }) : status.platform === "unsupported" ? tr("這個平台不支援") : tr("沒有安裝");
 			hint.hidden = status.platform !== "missing";
-		}).catch(() => { if ($("moshStatus") === box) box.textContent = tr("連不上管家"); });
+			button.hidden = !moshUpgradeRunning;
+			button.disabled = moshUpgradeRunning;
+			button.textContent = moshUpgradeRunning ? tr("更新中…") : tr("更新");
+			$("moshCommandRow").hidden = true;
+			updateHint.textContent = "";
+			if (!status.available) return;
+			const response = await fetch("/api/mosh/update");
+			if (!response.ok) throw new Error(tr("連不上管家"));
+			const info = await response.json();
+			if (!current()) return;
+			updateHint.textContent = info.error || (info.hasUpdate ? tr("可更新到 {version}", { version: info.latest }) : "");
+			button.hidden = !moshUpgradeRunning && !(info.hasUpdate && info.canUpgrade);
+			if (info.hasUpdate && !info.canUpgrade && info.command) {
+				$("moshCommandRow").hidden = false;
+				$("moshCommand").value = info.command;
+			}
+		};
+		loadMosh().catch((error) => { if (current()) updateHint.textContent = error.message; });
+		button.onclick = async () => {
+			if (moshUpgradeRunning) return;
+			moshUpgradeRunning = true;
+			button.disabled = true;
+			button.textContent = tr("更新中…");
+			try {
+				const r = await post("/api/mosh/upgrade", {});
+				if (!r.ok) throw new Error(r.error || tr("mosh 更新失敗,請在終端機檢查 Homebrew"));
+				moshUpgradeRunning = false;
+				if (current()) { await loadMosh(); $("moshReconnectHint").hidden = false; }
+				toast(tr("mosh 已更新。已開著的 mosh 連線要重新連線才會用新版"));
+			} catch (error) {
+				toast(error.message || tr("連不上管家"));
+			} finally {
+				moshUpgradeRunning = false;
+				if (current()) { button.disabled = false; button.textContent = tr("更新"); }
+			}
+		};
+		$("moshCopy").onclick = async () => {
+			const input = $("moshCommand");
+			try { await navigator.clipboard.writeText(input.value); toast(tr("已複製指令")); }
+			catch { input.focus(); input.select(); toast(tr("請選取並複製指令")); }
+		};
 	}
 	$("pwSet")?.addEventListener("click", async () => {
 		const next = $("pwNew").value, next2 = $("pwNew2").value;
@@ -2873,7 +3004,11 @@ fetch("/api/settings").then((r) => (r.ok ? r.json() : null)).then(async (d) => {
 		toast(choice === 0 ? tr("已拿掉:管家不再直接聽 Tailscale 位址") : tr("保留了,之後可以在 設定 → 存取 的「聽哪些位址」修改"));
 	}
 }).catch(() => {});
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("setModal")) closeSettings(); });
+document.addEventListener("keydown", (e) => {
+	if (e.key !== "Escape") return;
+	if ($("pairModal")) closePairingDialog();
+	else if ($("setModal")) closeSettings();
+});
 
 function toast(text) {
 	let t = $("toast");

@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
-import { accessSync, chmodSync, constants, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { herdrBin } from "./platform.ts";
 import { DATA_DIR, findTailscale } from "./settings.ts";
 
@@ -68,11 +68,81 @@ export function moshServerPath(): string | undefined {
 		catch { return false; }
 	});
 }
-export function moshStatus(): { available: boolean; platform: "unsupported" | "missing" | "ok"; path?: string } {
+export type MoshSource = "brew" | "apt" | "dnf" | "other";
+export interface MoshStatus {
+	available: boolean;
+	platform: "unsupported" | "missing" | "ok";
+	path?: string;
+	version?: string;
+	source?: MoshSource;
+}
+
+export function parseMoshVersion(output: string): string | undefined {
+	const first = output.trim().split(/\r?\n/, 1)[0];
+	return /^mosh-server\s+(?:\(mosh\s+)?(\d+\.\d+\.\d+)(?=[\s)\-+]|$)/.exec(first)?.[1];
+}
+
+export function classifyMoshSource(path: string, brewPrefix?: string, osRelease = "", dpkg = false, rpm = false): MoshSource {
+	const full = resolve(path);
+	if (full.startsWith("/opt/homebrew/") || full.startsWith("/usr/local/Cellar/")) return "brew";
+	if (brewPrefix && full.startsWith(resolve(brewPrefix) + "/")) return "brew";
+	if (dirname(full) === "/usr/bin") {
+		const ids = [...osRelease.matchAll(/^(?:ID|ID_LIKE)=["']?([^\r\n"']+)/gm)].flatMap((m) => m[1].split(/\s+/));
+		if (ids.some((id) => ["debian", "ubuntu", "linuxmint"].includes(id))) return "apt";
+		if (ids.some((id) => ["fedora", "rhel", "centos", "rocky", "almalinux"].includes(id))) return "dnf";
+		if (dpkg) return "apt";
+		if (rpm) return "dnf";
+	}
+	return "other";
+}
+
+function executable(path: string): boolean {
+	try { accessSync(path, constants.X_OK); return statSync(path).isFile(); }
+	catch { return false; }
+}
+export async function moshBrewPath(path: string): Promise<string | undefined> {
+	let full = resolve(path);
+	try { full = realpathSync(full); } catch { return undefined; }
+	const cellar = full.indexOf("/Cellar/");
+	const prefix = cellar >= 0 ? full.slice(0, cellar) : dirname(dirname(full));
+	const brew = join(prefix, "bin", "brew");
+	if (!executable(brew)) return undefined;
+	return new Promise((done) => {
+		execFile(brew, ["--prefix"], { encoding: "utf8", timeout: 3000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 }, (error, stdout) => {
+			let reported = "";
+			try { reported = realpathSync(stdout.trim()); } catch {}
+			done(!error && reported === prefix && full.startsWith(prefix + "/") ? brew : undefined);
+		});
+	});
+}
+
+const statusCache = new Map<string, { until: number; status: MoshStatus }>();
+const statusQueries = new Map<string, Promise<MoshStatus>>();
+export function moshStatus(force = false): MoshStatus | Promise<MoshStatus> {
 	pruneSessions();
 	if (process.platform === "win32") return { available: false, platform: "unsupported" };
 	const path = moshServerPath();
-	return path ? { available: true, platform: "ok", path } : { available: false, platform: "missing" };
+	if (!path) return { available: false, platform: "missing" };
+	const cached = statusCache.get(path);
+	if (!force && cached && cached.until > Date.now()) return cached.status;
+	const pending = statusQueries.get(path);
+	if (pending) return pending;
+	const query = (async (): Promise<MoshStatus> => {
+		const version = await new Promise<string | undefined>((done) => {
+			execFile(path, ["--version"], { encoding: "utf8", timeout: 3000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 }, (error, stdout, stderr) => {
+				done(error ? undefined : parseMoshVersion(stdout.trim() ? stdout : stderr));
+			});
+		});
+		const brew = await moshBrewPath(path);
+		let osRelease = "";
+		if (process.platform === "linux") { try { osRelease = readFileSync("/etc/os-release", "utf8"); } catch {} }
+		const source = classifyMoshSource(realpathSync(path), brew ? dirname(dirname(brew)) : undefined, osRelease, existsSync("/usr/bin/dpkg"), existsSync("/usr/bin/rpm"));
+		const status: MoshStatus = { available: true, platform: "ok", path, version, source };
+		statusCache.set(path, { until: Date.now() + 600_000, status });
+		return status;
+	})().finally(() => { statusQueries.delete(path); });
+	statusQueries.set(path, query);
+	return query;
 }
 
 function isTailnet(ip: string): boolean {
@@ -170,7 +240,7 @@ async function launch(path: string, host: string): Promise<{ pid: number; port: 
 export function startMoshSession(owner: string): Promise<{ host: string; port: number; key: string }> {
 	return exclusive(async () => {
 		pruneSessions();
-		const status = moshStatus();
+		const status = await moshStatus();
 		if (!status.available) throw new MoshError(status.platform === "unsupported" ? "unsupported" : "missing");
 		const host = await tailnetIPv4();
 		if (!host) throw new MoshError("no-tailnet");

@@ -1,0 +1,126 @@
+name: Check mosh upstream
+
+on:
+  schedule:
+    - cron: '23 7 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print proposed issues without opening them
+        type: boolean
+        default: true
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: mosh-upstream
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare releases and security advisories
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          dry_run = os.environ.get("DRY_RUN", "true").lower() != "false"
+          repository = os.environ["GH_REPO"]
+          script = Path("scripts/build-mosh-ios.sh").read_text()
+          pinned = {name: re.search(rf"^{key}=([0-9.]+)$", script, re.M)[1]
+                    for name, key in [("mosh", "MOSH_VERSION"), ("protobuf", "PROTOBUF_VERSION")]}
+          repos = {"mosh": "mobile-shell/mosh", "protobuf": "protocolbuffers/protobuf"}
+
+          def api(endpoint, paginate=False):
+              args = ["gh", "api", endpoint]
+              if paginate:
+                  args += ["--paginate", "--slurp"]
+              result = subprocess.run(args, check=True, capture_output=True, text=True, timeout=240)
+              data = json.loads(result.stdout)
+              return [item for page in data for item in page] if paginate else data
+
+          def version(tag):
+              return tuple(map(int, re.fullmatch(r"(?:mosh-|v)?([0-9]+(?:\.[0-9]+)+)", tag)[1].split(".")))
+
+          releases = {}
+          mainlines = {}
+          advisories = {}
+          unavailable = []
+          for name, repo in repos.items():
+              mainlines[name] = api(f"repos/{repo}/releases/latest")
+              if name == "protobuf":
+                  candidates = [r for r in api(f"repos/{repo}/releases?per_page=100", True)
+                                if re.fullmatch(r"v21\.[0-9]+(?:\.[0-9]+)*", r.get("tag_name", ""))
+                                and not r.get("draft") and not r.get("prerelease")]
+                  if not candidates:
+                      raise RuntimeError("No stable protobuf v21.x release was found")
+                  releases[name] = max(candidates, key=lambda r: version(r["tag_name"]))
+              else:
+                  releases[name] = mainlines[name]
+              try:
+                  advisories[name] = [a for a in api(f"repos/{repo}/security-advisories?per_page=100", True)
+                                      if a.get("published_at") and not a.get("withdrawn_at")]
+              except (subprocess.SubprocessError, ValueError) as error:
+                  advisories[name] = []
+                  unavailable.append(repo)
+                  print(f"Security advisories unavailable: {repo} ({type(error).__name__})")
+              release = releases[name]
+              print(f'{name}: pinned={pinned[name]} latest={release["tag_name"]} '
+                    f'mainline={mainlines[name]["tag_name"]} has_update={version(release["tag_name"]) > version(pinned[name])}')
+
+          issues = [i for i in api(f"repos/{repository}/issues?state=all&per_page=100", True) if "pull_request" not in i]
+          open_titles = {i["title"] for i in issues if i["state"] == "open"}
+          previous_advisories = {marker for i in issues
+                                 for marker in re.findall(r"<!-- mosh-advisory:([^ ]+) -->", i.get("body") or "")}
+          maintenance = f"https://github.com/{repository}/blob/main/docs/mosh-maintenance.md"
+          warning = ("\n\n安全公告查不到 / Security advisories could not be checked: " + ", ".join(unavailable)
+                     if unavailable else "\n\n已查詢兩個上游的公開安全公告 / Public security advisories checked for both upstream repositories.")
+          proposals = []
+          for name, release in releases.items():
+              tag = release["tag_name"]
+              if version(tag) > version(pinned[name]):
+                  proposals.append((f"mosh 上游更新:{name} {tag.removeprefix('mosh-').removeprefix('v')}",
+                                    f"套件 / Package: {name}\n\n目前固定版本 / Pinned: {pinned[name]}\n\n"
+                                    f"上游版本 / Upstream: {tag}\n\nRelease: {release['html_url']}"))
+              for advisory in advisories[name]:
+                  ghsa = advisory["ghsa_id"]
+                  if ghsa in previous_advisories:
+                      continue
+                  proposals.append((f"mosh 上游更新:{name} {ghsa}",
+                                    f"<!-- mosh-advisory:{ghsa} -->\n"
+                                    f"安全公告 / Security advisory: {advisory.get('summary', ghsa)}\n\n"
+                                    f"套件 / Package: {name}\n\n目前固定版本 / Pinned: {pinned[name]}\n\n"
+                                    f"上游版本 / Upstream: {tag}\n\nRelease: {release['html_url']}\n\n"
+                                    f"Advisory: {advisory['html_url']}\n\n"
+                                    "請先確認公告是否影響 App 用戶端、系統伺服器或兩者。\n"
+                                    "Check whether the advisory affects the app client, the system server, or both."))
+
+          for title, body in proposals:
+              if title in open_titles:
+                  print(f"Already open: {title}")
+                  continue
+              body += warning + f"\n\n維護流程 / Maintenance: {maintenance}\n\n"
+              body += "此檢查不會自行修改版本。protobuf 只比較 21.x 的修補版本；主線版本不會觸發升級 issue。\n"
+              body += "This check does not change version pins. Only protobuf 21.x patches trigger release-update issues; mainline version changes do not."
+              if dry_run:
+                  print(f"DRY RUN: {title}\n{body}\n")
+              else:
+                  subprocess.run(["gh", "issue", "create", "--repo", repository, "--title", title, "--body", body], check=True)
+              open_titles.add(title)
+          print(f"Finished: dry_run={dry_run}, proposals={len(proposals)}")
+          PY

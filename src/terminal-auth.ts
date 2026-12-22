@@ -26,7 +26,7 @@ export const COOKIE = "steward_session";
 
 type Session = {
 	who: string;
-	how: "password" | "passkey" | "device";
+	how: "password" | "passkey" | "device" | "pairing";
 	device: string;
 	ua: string;
 	createdAt: number;
@@ -135,7 +135,7 @@ try {
 		for (const [id, s] of Object.entries<Session>(JSON.parse(readFileSync(SESS_FILE, "utf8")))) {
 			if (!/^[a-f0-9]{64}$/.test(id) || !s || !Number.isFinite(s.createdAt) || !Number.isFinite(s.lastUsedAt)
 				|| !Number.isFinite(s.until) || !Number.isFinite(s.unlockedUntil) || expired(s, Date.now())
-				|| !["password", "passkey", "device"].includes(s.how) || typeof s.who !== "string" || typeof s.device !== "string" || typeof s.ua !== "string") {
+				|| !["password", "passkey", "device", "pairing"].includes(s.how) || typeof s.who !== "string" || typeof s.device !== "string" || typeof s.ua !== "string") {
 				dropped = true;
 				continue;
 			}
@@ -245,11 +245,11 @@ export function login(req: IncomingMessage, password: string): { ok: true; cooki
 	const token = createSession(req, "password");
 	return { ok: true, cookie: sessionCookie(req, token) };
 }
-function createSession(req: IncomingMessage, how: Session["how"]): string {
+function createSession(req: IncomingMessage, how: Session["how"], deviceName?: string): string {
 	const token = randomBytes(32).toString("hex");
 	const now = Date.now();
 	const who = clientKey(req);
-	const device = fromLoopback(req) ? header(req, "tailscale-user-login") ?? who : who;
+	const device = deviceName ?? (fromLoopback(req) ? header(req, "tailscale-user-login") ?? who : who);
 	sessions.set(sessionId(token), { who, how, device, ua: header(req, "user-agent") ?? "", createdAt: now, lastUsedAt: now, until: now + SESSION_MS, unlockedUntil: now + UNLOCK_MS });
 	saveSessions();
 	return token;
@@ -258,9 +258,9 @@ function sessionCookie(req: IncomingMessage, token: string): string {
 	const secure = fromLoopback(req) && (header(req, "x-forwarded-proto") === "https" || !!header(req, "tailscale-user-login"));
 	return `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MS / 1000}${secure ? "; Secure" : ""}`;
 }
-/** passkey 或裝置驗證成功後,直接建立已解鎖的 session。 */
-export function issueSession(req: IncomingMessage, how: "passkey" | "device"): { ok: true; cookie: string } {
-	return { ok: true, cookie: sessionCookie(req, createSession(req, how)) };
+/** passkey、裝置驗證或配對成功後,直接建立已解鎖的 session。 */
+export function issueSession(req: IncomingMessage, how: "passkey" | "device" | "pairing", deviceName?: string): { ok: true; cookie: string } {
+	return { ok: true, cookie: sessionCookie(req, createSession(req, how, deviceName)) };
 }
 /** passkey 驗證成功後,把現有 session 解鎖(不重新檢查密碼)。 */
 export function unlockSession(req: IncomingMessage): { ok: true } | AuthFailure {
