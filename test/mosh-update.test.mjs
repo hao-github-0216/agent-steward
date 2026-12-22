@@ -42,8 +42,12 @@ const args = process.argv.slice(2).join(' ');
 if (args === '--prefix') { console.log(${JSON.stringify(prefix)}); return; }
 if (args !== 'upgrade mosh') process.exit(8);
 fs.appendFileSync(${JSON.stringify(calls)}, 'upgrade mosh\\n');
-${gate ? `fs.writeFileSync(${JSON.stringify(join(prefix, "started"))}, '');
-await new Promise(done => { const w = fs.watch(${JSON.stringify(prefix)}, () => { if (fs.existsSync(${JSON.stringify(join(prefix, "release"))})) { w.close(); done(); } }); });` : ""}
+${gate ? `await new Promise(done => {
+	const released = () => { if (fs.existsSync(${JSON.stringify(join(prefix, "release"))})) { w.close(); done(); } };
+	const w = fs.watch(${JSON.stringify(prefix)}, released);
+	fs.writeFileSync(${JSON.stringify(join(prefix, "started"))}, '');
+	released();
+});` : ""}
 ${fail ? "console.error('fixture upgrade failed'); process.exit(7);" : `fs.writeFileSync(${JSON.stringify(versionFile)}, '1.5.0'); console.log('fixture upgraded');`}
 })();
 `, { mode: 0o755 });

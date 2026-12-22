@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { herdrBin } from "./platform.ts";
 import { DATA_DIR, findTailscale } from "./settings.ts";
 
@@ -83,6 +83,8 @@ export function parseMoshVersion(output: string): string | undefined {
 }
 
 export function classifyMoshSource(path: string, brewPrefix?: string, osRelease = "", dpkg = false, rpm = false): MoshSource {
+	// mosh 只在 macOS 與 Linux 上跑,一律用 POSIX 路徑規則判斷
+	const { dirname, resolve } = posix;
 	const full = resolve(path);
 	if (full.startsWith("/opt/homebrew/") || full.startsWith("/usr/local/Cellar/")) return "brew";
 	if (brewPrefix && full.startsWith(resolve(brewPrefix) + "/")) return "brew";
