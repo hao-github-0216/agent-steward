@@ -27,16 +27,17 @@ struct CardPopup: View {
                                 .accessibilityIdentifier("card-title")
                         }
                         info(c)
-                        if let note = c.note, !note.isEmpty {
-                            Section("最新狀態") { Text(note).textSelection(.enabled) }
+                        if c.lite == true || c.note?.isEmpty == false {
+                            Section("最新狀態") {
+                                CardContentField(card: c, value: c.note, field: "note")
+                            }
                         }
                         Section("指示") {
-                            Text(c.instructions?.isEmpty == false ? c.instructions! : String(localized: "(沒有)", bundle: AppLanguage.bundle))
+                            CardContentField(card: c, value: c.instructions, field: "instructions")
                                 .font(.callout.monospaced())
-                                .textSelection(.enabled)
                         }
                         Section("完成標準") {
-                            Text(c.doneCriteria?.isEmpty == false ? c.doneCriteria! : String(localized: "(沒有)", bundle: AppLanguage.bundle))
+                            CardContentField(card: c, value: c.doneCriteria, field: "done-criteria")
                         }
                         if let thread = c.thread, !thread.isEmpty {
                             Section("追問") {
@@ -97,6 +98,7 @@ struct CardPopup: View {
                 ToolbarItem(placement: .confirmationAction) { Button("關閉") { dismiss() } }
             }
         }
+        .task(id: cardId) { await model.loadFullCard(cardId) }
         .task {
             guard !agentsLoaded, let api = model.api else { return }
             agentsLoaded = true
@@ -231,13 +233,11 @@ struct CardPopup: View {
     }
 
     private func updateAgent(_ c: Card, _ agent: String) async {
-        guard let api = model.api, agent != (agentIdOf(c.agent ?? "") ?? c.agent ?? "") else { return }
+        guard agent != (agentIdOf(c.agent ?? "") ?? c.agent ?? "") else { return }
         busy = true
         defer { busy = false }
         do {
-            let updated = try await api.updateCard(c.id, agent: agent)
-            if let i = model.cards.firstIndex(where: { $0.id == c.id }) { model.cards[i] = updated }
-            await model.refresh()
+            try await model.updateCardAgent(c.id, agent: agent)
             error = nil
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
@@ -248,6 +248,32 @@ struct CardPopup: View {
 
     private func jump(_ c: Card) async {
         do { try await model.showInTerminal(c) } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct CardContentField: View {
+    @Environment(AppModel.self) private var model
+    let card: Card
+    let value: String?
+    let field: String
+
+    var body: some View {
+        if card.lite == true {
+            if model.cardLoadErrors.contains(card.id) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("載入不到完整內容").foregroundStyle(.secondary)
+                    Button("再試一次") { Task { await model.loadFullCard(card.id) } }
+                        .accessibilityIdentifier("card-retry-\(field)")
+                }
+            } else {
+                ProgressView("載入中…")
+                    .accessibilityIdentifier("card-loading-\(field)")
+            }
+        } else {
+            Text(value?.isEmpty == false ? value! : String(localized: "(沒有)", bundle: AppLanguage.bundle))
+                .textSelection(.enabled)
+                .accessibilityIdentifier("card-\(field)")
+        }
     }
 }
 

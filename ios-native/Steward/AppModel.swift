@@ -80,12 +80,24 @@ final class AppModel {
     }
     var phase: Phase = .setup {
         didSet {
-            if phase == .ready { hasShownContent = true }
-            else if phase == .setup { hasShownContent = false }
+            if phase == .ready {
+                hasShownContent = true
+                showingCachedBoard = false
+                cachedBoardSavedAt = nil
+            } else {
+                switch phase {
+                case .needPassword, .locked, .offline, .setup: clearCachedBoard()
+                default: break
+                }
+                if phase == .setup { hasShownContent = false }
+            }
         }
     }
     private(set) var hasShownContent = false
-    var keepsContent: Bool { phase == .ready || (hasShownContent && phase != .setup) }
+    private(set) var showingCachedBoard = false
+    private(set) var cachedBoardSavedAt: Date?
+    @ObservationIgnored let boardCache: BoardCache
+    var keepsContent: Bool { showingCachedBoard || phase == .ready || (hasShownContent && phase != .setup) }
     let appLock = AppLock()
     var lockError: String?
     private(set) var unlocking = false
@@ -93,6 +105,7 @@ final class AppModel {
     private var autoUnlockPending = false
     private var connectionRevision = 0
     @ObservationIgnored private var lockedObserver: NSObjectProtocol?
+    @ObservationIgnored private var needLoginObserver: NSObjectProtocol?
     @ObservationIgnored private var pendingURL: URL?
     /// 管家記得的所有專案(含雜務、總覽、收起來的、停止追蹤的、待登記的資料夾)
     var allProjects: [Project] = []
@@ -135,7 +148,9 @@ final class AppModel {
     /// 管家側欄:從底下升起的視窗(程式碼、終端機才有;每次開 app 都是收著的)
     var drawerOpen = false
     /// 管家側欄裡點開的工作卡(疊在側欄上面一層)
-    var drawerCardId: String?
+    var drawerCardId: String? {
+        didSet { if let drawerCardId { Task { await loadFullCard(drawerCardId) } } }
+    }
     /// 窄畫面(iPhone、iPad 分割畫面的窄邊):管家側欄是從底下升起的視窗;寬畫面(iPad)是右邊一欄
     /// 先照裝置猜(iPad 先當寬畫面),畫面量好後 AppShell 會改成實際的;
     /// 不然開 app 時連結打開的檔案會在 iPad 側欄裡推進 iPhone 的編輯畫面
@@ -173,13 +188,19 @@ final class AppModel {
     /// 看板要捲到哪一欄(連結 agentsteward://cards/<欄位>)
     var scrollToColumn: String?
     /// 打開的工作卡視窗
-    var openCardId: String?
+    var openCardId: String? {
+        didSet { if let openCardId { Task { await loadFullCard(openCardId) } } }
+    }
+    private(set) var cardLoadErrors: Set<String> = []
+    @ObservationIgnored private var fullCardTasks: [String: (id: UUID, task: Task<Card, Error>)] = [:]
     /// 要帶到問管家的東西
     var pendingChat: ChatIntent?
     /// 下一個要升起的視窗:兩個視窗不能同時從畫面底下升起,等目前這個收好(onDismiss)再打開
     var pendingPresentation: Presentation?
     /// 問管家面板裡打開的工作卡(在面板上面再升起一層)
-    var chatCardId: String?
+    var chatCardId: String? {
+        didSet { if let chatCardId { Task { await loadFullCard(chatCardId) } } }
+    }
     /// 問管家:等回答中(貓咪眼睛動)、有沒看過的回答(貓咪上的點)
     var chatBusy = false
     var chatUnread = false
@@ -213,7 +234,8 @@ final class AppModel {
 
     var api: API? { terminalKeysFixture ? nil : server.map { API(base: $0, worktree: codeWorktree?.id) } }
 
-    init() {
+    init(boardCache: BoardCache = BoardCache()) {
+        self.boardCache = boardCache
         server = serverStore.current
         if UserDefaults.standard.bool(forKey: "resetChatWindow") {
             UserDefaults.standard.removeObject(forKey: "chatWindowFrame")
@@ -239,6 +261,12 @@ final class AppModel {
                 self.lock(reason: note.userInfo?["reason"] as? String)
             }
         }
+        needLoginObserver = NotificationCenter.default.addObserver(forName: .stewardAPINeedLogin, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let base = note.object as? URL, self.server == base else { return }
+                self.requireLogin(note.userInfo?["reason"] as? String ?? String(localized: "請先登入", bundle: AppLanguage.bundle))
+            }
+        }
         snap.terminalText = { [weak self] rect in await self?.web.terminalText(in: rect) }
         code.use(project: currentProjectId)
         WatchBridge.shared.start()
@@ -246,6 +274,7 @@ final class AppModel {
 
     deinit {
         if let lockedObserver { NotificationCenter.default.removeObserver(lockedObserver) }
+        if let needLoginObserver { NotificationCenter.default.removeObserver(needLoginObserver) }
     }
 
     /// 在程式碼頁打開分頁(檔案或差異):開在目前這一格;iPhone 和窄視窗再推進編輯畫面
@@ -309,6 +338,7 @@ final class AppModel {
     /// 換目前專案。fromWeb:網頁(herdr 自己切了 space)告訴我們的,不用再叫網頁換
     func switchProject(_ id: String, fromWeb: Bool = false) {
         guard project(id) != nil else { return }
+        Task { await loadFullProject(id) }
         guard id != currentProjectId else {
             // 已經是這個專案(例如點通知、連結打開):還是算「剛在這台選的」,
             // 不然開 app 時的同步會拿別的裝置換過的專案蓋回來。不叫網頁 select(同一個專案不用重選,herdr 也不會跳)
@@ -331,9 +361,13 @@ final class AppModel {
     private var lastLocalSwitch = Date.distantPast
 
     /// 專案清單載好後確定有個目前專案:這支手機上次選的 → 管家記的最後一個 → 最近活動的
-    private func ensureCurrent() async {
+    private func ensureCurrent(remote: API.CurrentInfo?, requested: Bool) async {
         if let id = currentProjectId, project(id) != nil { return }
-        if let r = try? await api?.getCurrent(), let id = r.project, project(id) != nil {
+        guard let api else { return }
+        let revision = connectionRevision
+        let remote = requested ? remote : (try? await api.getCurrent())
+        guard server == api.base, connectionRevision == revision else { return }
+        if let id = remote?.project, project(id) != nil {
             currentProjectId = id
         } else {
             currentProjectId = projects.first?.id
@@ -346,9 +380,17 @@ final class AppModel {
         // 剛在這支手機換過:管家那邊可能還沒收到,不要拿舊的蓋回來
         guard Date.now.timeIntervalSince(lastLocalSwitch) > 10 else { return }
         guard let api, let r = try? await api.getCurrent(), let id = r.project, id != currentProjectId, project(id) != nil else { return }
-        currentProjectId = id
-        UserDefaults.standard.set(id, forKey: "currentProject")
+        switchProject(id, fromWeb: true)
         web.select(id)
+    }
+
+    private func loadFullProject(_ id: String) async {
+        guard phase == .ready, project(id)?.stateLite == true, let api else { return }
+        let revision = connectionRevision
+        guard let full = try? await api.project(id: id), server == api.base,
+              connectionRevision == revision, phase == .ready,
+              let index = allProjects.firstIndex(where: { $0.id == id }) else { return }
+        allProjects[index] = full
     }
 
     // MARK: 連線
@@ -388,6 +430,8 @@ final class AppModel {
     }
 
     private func resetConnectionState() {
+        showingCachedBoard = false
+        cachedBoardSavedAt = nil
         hasShownContent = false
         connectionRevision += 1
         appLock.reset()
@@ -401,6 +445,9 @@ final class AppModel {
         web.reset()
         allProjects = []
         cards = []
+        cardLoadErrors = []
+        for request in fullCardTasks.values { request.task.cancel() }
+        fullCardTasks = [:]
         spaces = [:]
         agents = []
         worktreeCounts = [:]
@@ -448,6 +495,7 @@ final class AppModel {
     }
 
     func removeServer(_ url: URL) throws {
+        try? boardCache.remove(server: url)
         try DeviceKey(server: url).delete()
         serverStore.remove(url)
         if server == url {
@@ -518,7 +566,10 @@ final class AppModel {
         connectionRevision += 1
         let revision = connectionRevision
         offlineNeedsTailscale = false
-        if phase != .ready { phase = .checking }
+        if phase != .ready {
+            phase = .checking
+            restoreCachedBoard()
+        }
         do {
             let s = try await api.authStatus()
             guard server == api.base, connectionRevision == revision else { return }
@@ -528,13 +579,23 @@ final class AppModel {
             }
             if s.authed {
                 if s.unlocked == false { lock(); return }
-                await refresh()
+                let needsCurrent = currentProjectId.flatMap(project) == nil
+                async let board = api.board(lite: true, full: currentProjectId)
+                async let counts = try? api.worktreeCounts()
+                async let remote = initialCurrent(api: api, needed: needsCurrent)
+                let b = try await board
+                let fetchedCounts = await counts
+                let fetchedCurrent = await remote
                 guard server == api.base, connectionRevision == revision else { return }
-                if case .needPassword = phase { return }
-                await ensureCurrent()
+                applyBoard(b)
+                if let fetchedCounts { worktreeCounts = fetchedCounts }
+                await ensureCurrent(remote: fetchedCurrent, requested: needsCurrent)
                 guard server == api.base, connectionRevision == revision else { return }
+                publishBoard(b)
+                saveBoard(b, server: api.base)
                 appLock.didUnlock()
                 phase = .ready
+                if let id = currentProjectId { Task { await loadFullProject(id) } }
                 webSessionVersion += 1
                 web.load()
                 startEvents()
@@ -550,7 +611,7 @@ final class AppModel {
                     open(url)
                 }
             } else {
-                phase = .needPassword(s.reason ?? String(localized: "請輸入管家的管理密碼", bundle: AppLanguage.bundle))
+                requireLogin(s.reason ?? String(localized: "請輸入管家的管理密碼", bundle: AppLanguage.bundle))
             }
         } catch APIError.locked(let why) {
             guard server == api.base else { return }
@@ -563,6 +624,50 @@ final class AppModel {
             offlineNeedsTailscale = TailscaleAddress.needsGuidance(url: api.base, error: error)
             phase = .offline(error.localizedDescription)
         }
+    }
+
+    private func initialCurrent(api: API, needed: Bool) async -> API.CurrentInfo? {
+        guard needed else { return nil }
+        return try? await api.getCurrent()
+    }
+
+    func restoreCachedBoard() {
+        guard phase != .ready, !isDemo, !appLock.shouldLock(), let server,
+              let entry = boardCache.load(server: server) else { return }
+        allProjects = entry.board.projects
+        cards = entry.board.cards ?? []
+        spaces = entry.board.spaceInfo ?? [:]
+        missingRoutes = entry.board.setup?.missing ?? []
+        currentProjectId = entry.currentProjectId
+        cachedBoardSavedAt = entry.savedAt
+        showingCachedBoard = true
+    }
+
+    private func clearCachedBoard() {
+        guard showingCachedBoard else { return }
+        showingCachedBoard = false
+        cachedBoardSavedAt = nil
+        hasShownContent = false
+        allProjects = []
+        cards = []
+        spaces = [:]
+        missingRoutes = []
+        worktreeCounts = [:]
+        currentProjectId = nil
+        cardLoadErrors = []
+    }
+
+    private func saveBoard(_ board: Board, server: URL) {
+        guard !isDemo else { return }
+        do { try boardCache.save(board: board, currentProjectId: currentProjectId, server: server) }
+        catch { Logger(subsystem: Bundle.main.bundleIdentifier ?? "Steward", category: "BoardCache").warning("Board cache write failed: \(error.localizedDescription)") }
+    }
+
+    private func requireLogin(_ reason: String) {
+        if let server, !isDemo { try? boardCache.remove(server: server) }
+        connectionRevision += 1
+        stopEvents()
+        phase = .needPassword(reason)
     }
 
     func lock(reason: String? = nil) {
@@ -594,7 +699,7 @@ final class AppModel {
 
     func lockOnResumeIfNeeded() {
         let needsLock = appLock.didBecomeActive()
-        if needsLock, phase == .ready { lock() }
+        if needsLock, phase == .ready || showingCachedBoard { lock() }
     }
 
     func autoUnlockIfNeeded() async {
@@ -708,33 +813,50 @@ final class AppModel {
         loading = true
         defer { loading = false }
         do {
-            let b = try await api.board()
-            // 管家還沒更新到有分支總覽的版本就沒有(不算錯誤)
-            let counts = try? await api.worktreeCounts()
+            async let board = api.board(lite: true, full: currentProjectId)
+            async let worktrees = try? api.worktreeCounts()
+            let b = try await board
+            let counts = await worktrees
             guard server == api.base, connectionRevision == revision else { return }
-            allProjects = b.projects
-            cards = b.cards ?? []
-            spaces = b.spaceInfo ?? [:]
-            missingRoutes = b.setup?.missing ?? []
-            WatchBridge.shared.publish(board: b, demo: isDemo)
-            if !isDemo, let a = b.attention {
-                UNUserNotificationCenter.current().setBadgeCount((a.waiting ?? 0) + (a.blocked ?? 0)) { _ in }
-            }
+            applyBoard(b)
+            publishBoard(b)
             if let counts { worktreeCounts = counts }
             if lastError != DemoData.writeNotice { lastError = nil }
             // 目前專案被停止追蹤或收起來了:換到最近活動的專案
             if phase == .ready, let p = current, p.status != "active", let next = projects.first?.id { switchProject(next) }
+            saveBoard(b, server: api.base)
         } catch APIError.locked(let why) {
             guard server == api.base else { return }
             lock(reason: why)
         } catch APIError.needLogin(let why) {
-            guard server == api.base else { return }
-            stopEvents()
-            phase = .needPassword(why)
+            guard server == api.base, connectionRevision == revision else { return }
+            requireLogin(why)
         } catch {
             guard server == api.base else { return }
             lastError = error.localizedDescription
         }
+    }
+
+    private func publishBoard(_ board: Board) {
+        WatchBridge.shared.publish(board: board, demo: isDemo)
+        if !isDemo, let attention = board.attention {
+            UNUserNotificationCenter.current().setBadgeCount((attention.waiting ?? 0) + (attention.blocked ?? 0)) { _ in }
+        }
+    }
+
+    func applyBoard(_ board: Board) {
+        let previous = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        allProjects = board.projects
+        cards = (board.cards ?? []).map { incoming in
+            if incoming.lite == true, let full = previous[incoming.id], full.lite != true,
+               let updatedAt = incoming.updatedAt, updatedAt == full.updatedAt {
+                return full
+            }
+            return incoming
+        }
+        spaces = board.spaceInfo ?? [:]
+        missingRoutes = board.setup?.missing ?? []
+        cardLoadErrors.formIntersection(Set(cards.filter { $0.lite == true }.map(\.id)))
     }
 
     // MARK: 即時更新
@@ -758,8 +880,7 @@ final class AppModel {
                         if object?["locked"] as? Bool == true {
                             self.lock(reason: object?["error"] as? String)
                         } else {
-                            self.stopEvents()
-                            self.phase = .needPassword(object?["error"] as? String ?? String(localized: "請先登入", bundle: AppLanguage.bundle))
+                            self.requireLogin(object?["error"] as? String ?? String(localized: "請先登入", bundle: AppLanguage.bundle))
                         }
                         return
                     }
@@ -828,25 +949,78 @@ final class AppModel {
 
     // MARK: 工作卡
 
+    func loadFullCard(_ id: String) async {
+        do { _ = try await fullCard(id) }
+        catch {
+            guard phase == .ready, card(id)?.lite == true else { return }
+            cardLoadErrors.insert(id)
+        }
+    }
+
+    func fullCard(_ id: String) async throws -> Card {
+        guard let card = card(id) else {
+            throw APIError.server(404, String(localized: "找不到這張工作卡", bundle: AppLanguage.bundle))
+        }
+        guard card.lite == true else { return card }
+        guard phase == .ready, let api else { throw CancellationError() }
+        let revision = connectionRevision
+        let request: (id: UUID, task: Task<Card, Error>)
+        if let pending = fullCardTasks[id] { request = pending }
+        else {
+            request = (UUID(), Task { try await api.card(id: id) })
+            fullCardTasks[id] = request
+            cardLoadErrors.remove(id)
+        }
+        defer { if fullCardTasks[id]?.id == request.id { fullCardTasks.removeValue(forKey: id) } }
+        let full = try await request.task.value
+        guard server == api.base, connectionRevision == revision, phase == .ready,
+              full.lite != true, let index = cards.firstIndex(where: { $0.id == id }),
+              cards[index].updatedAt == card.updatedAt || cards[index].updatedAt == full.updatedAt else {
+            throw CancellationError()
+        }
+        cards[index] = full
+        cardLoadErrors.remove(id)
+        return full
+    }
+
+    func updateCardAgent(_ id: String, agent: String) async throws {
+        _ = try await fullCard(id)
+        guard let api else { return }
+        let revision = connectionRevision
+        let updated = try await api.updateCard(id, agent: agent)
+        guard server == api.base, connectionRevision == revision else { return }
+        if let index = cards.firstIndex(where: { $0.id == id }) { cards[index] = updated }
+        await refresh()
+    }
+
     /// 移動工作卡(拖拉或工作卡視窗的按鈕);管家拒絕時丟出它說的原因
     func move(_ cardId: String, to column: String) async throws {
+        _ = try await fullCard(cardId)
         guard let api else { return }
+        let revision = connectionRevision
         let updated = try await api.moveCard(cardId, to: column)
+        guard server == api.base, connectionRevision == revision else { return }
         if let i = cards.firstIndex(where: { $0.id == cardId }) { cards[i] = updated }
         await refresh()
     }
 
     /// 追問這張卡
     func ask(_ cardId: String, _ text: String) async throws {
+        _ = try await fullCard(cardId)
         guard let api else { return }
+        let revision = connectionRevision
         let updated = try await api.askCard(cardId, text: text)
+        guard server == api.base, connectionRevision == revision else { return }
         if let i = cards.firstIndex(where: { $0.id == cardId }) { cards[i] = updated }
     }
 
     /// 取消排隊中的問題(cancel)/ 送不出去的再送(retry)
     func followUp(_ cardId: String, turn: String, _ action: String) async throws {
+        _ = try await fullCard(cardId)
         guard let api else { return }
+        let revision = connectionRevision
         let updated = try await api.followUp(cardId, turn: turn, action)
+        guard server == api.base, connectionRevision == revision else { return }
         if let i = cards.firstIndex(where: { $0.id == cardId }) { cards[i] = updated }
     }
 

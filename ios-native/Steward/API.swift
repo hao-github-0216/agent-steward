@@ -23,6 +23,7 @@ final class APIActivity: @unchecked Sendable {
 
 extension Notification.Name {
     static let stewardAPILocked = Notification.Name("StewardAPILocked")
+    static let stewardAPINeedLogin = Notification.Name("StewardAPINeedLogin")
 }
 
 enum APIError: LocalizedError {
@@ -124,7 +125,11 @@ struct API: MoshAPIClient {
                 }
                 throw APIError.locked(why)
             }
-            throw APIError.needLogin(msg ?? String(localized: "請先登入", bundle: AppLanguage.bundle))
+            let why = msg ?? String(localized: "請先登入", bundle: AppLanguage.bundle)
+            await MainActor.run {
+                NotificationCenter.default.post(name: .stewardAPINeedLogin, object: base, userInfo: ["reason": why])
+            }
+            throw APIError.needLogin(why)
         }
         guard (200..<300).contains(code) else {
             let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
@@ -158,6 +163,10 @@ struct API: MoshAPIClient {
             if object?["locked"] as? Bool == true {
                 await MainActor.run {
                     NotificationCenter.default.post(name: .stewardAPILocked, object: base)
+                }
+            } else {
+                await MainActor.run {
+                    NotificationCenter.default.post(name: .stewardAPINeedLogin, object: base)
                 }
             }
             throw MoshFailure.authentication
@@ -254,8 +263,24 @@ struct API: MoshAPIClient {
         let _: OK = try await call(request("api/auth/credentials/\(escaped)", method: "DELETE"))
     }
 
-    func board() async throws -> Board {
-        try await call(request("api/board"))
+    func board(lite: Bool = false, full: String? = nil) async throws -> Board {
+        var components = URLComponents()
+        components.path = "api/board"
+        var query: [URLQueryItem] = []
+        if lite { query.append(URLQueryItem(name: "lite", value: "1")) }
+        if let full { query.append(URLQueryItem(name: "full", value: full)) }
+        components.queryItems = query.isEmpty ? nil : query
+        return try await call(request(components.string ?? "api/board"))
+    }
+
+    func card(id: String) async throws -> Card {
+        let escaped = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? id
+        return try await call(request("api/cards/\(escaped)"))
+    }
+
+    func project(id: String) async throws -> Project {
+        let escaped = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? id
+        return try await call(request("api/projects/\(escaped)"))
     }
 
     func chat(project: String, before: String? = nil) async throws -> ChatPage {

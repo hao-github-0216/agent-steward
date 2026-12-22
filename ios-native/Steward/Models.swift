@@ -29,6 +29,7 @@ struct Project: Codable, Hashable, Identifiable {
     var seenAt: String?
     var createdAt: String?
     var closedAt: String?
+    var stateLite: Bool?
 
     /// 看板上要顯示的:真正的專案、而且在進行中(雜務、總覽、收起來的不算)
     var isActiveProject: Bool { kind == "project" && status == "active" }
@@ -67,6 +68,7 @@ struct Card: Codable, Hashable, Identifiable {
     var thread: [CardTurn]?
     var createdAt: String?
     var updatedAt: String?
+    var lite: Bool?
 
     var lastChanged: Date? { Fmt.date(updatedAt) ?? Fmt.date(createdAt) }
     /// 可以追問:完成、卡住;進行中的先排隊(這一輪做完再送)
@@ -169,6 +171,7 @@ struct Board: Codable {
     var attention: BoardAttention?
     /// 還沒接上模型的核心工作(整理 agent 回報、提案檢查);只裝了 agent CLI 的人會有
     var setup: BoardSetup?
+    var lite: Bool?
 }
 
 struct BoardSetup: Codable {

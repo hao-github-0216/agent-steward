@@ -19,6 +19,9 @@ struct ChatPanel: View {
                 }
             }
         }
+        .task(id: model.chatCardId) {
+            if let id = model.chatCardId { await model.loadFullCard(id) }
+        }
         // 草稿「打開工作卡」:在問管家面板上面再升起一層(不能跟面板同一層)
         .sheet(item: Binding(get: { model.chatCardId.map(CardRef.init) }, set: { model.chatCardId = $0?.id })) { ref in
             CardPopup(cardId: ref.id)

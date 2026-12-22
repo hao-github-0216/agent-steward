@@ -104,13 +104,13 @@ struct RootView: View {
         ZStack {
             // 連線成功後保留分頁，重設連線或回到設定時移除。
             if model.keepsContent { AppShell() }
-            if !model.hasShownContent && model.phase != .ready {
+            if !model.hasShownContent && model.phase != .ready && !model.showingCachedBoard {
                 AppConnectionOverlay()
             }
         }
         .background {
             AppLockWindow(model: model, locale: locale, scenePhase: scenePhase, colorScheme: colorScheme,
-                          shown: model.keepsContent && model.phase != .ready)
+                          shown: model.keepsContent && model.phase != .ready && !model.showingCachedBoard)
                 .frame(width: 0, height: 0)
         }
     }

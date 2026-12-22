@@ -20,7 +20,7 @@ struct AppShell: View {
     var body: some View {
         @Bindable var model = model
         @Bindable var snap = model.snap
-        TabView(selection: $model.mode) {
+        TabView(selection: Binding(get: { model.showingCachedBoard ? .board : model.mode }, set: { model.mode = $0 })) {
             BoardTab()
                 .safeAreaInset(edge: .bottom, spacing: 0) { DemoBanner() }
                 .tabItem { Label("看板", systemImage: "rectangle.split.3x1") }
@@ -34,7 +34,7 @@ struct AppShell: View {
                 .tabItem { Label("終端機", systemImage: "terminal") }
                 .tag(Mode.terminal)
         }
-        .accessibilityHidden(!ready)
+        .accessibilityHidden(!ready && !model.showingCachedBoard)
         .allowsHitTesting(ready)
         // 看檔案全螢幕:狀態列、Home 列也收起來(要掛在最外層,掛在分頁裡面系統不理)
         .statusBarHidden(model.isReaderFullScreen)
@@ -117,6 +117,27 @@ struct AppShell: View {
 }
 
 struct CardRef: Identifiable { let id: String }
+
+private struct CachedBoardBanner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.showingCachedBoard, let savedAt = model.cachedBoardSavedAt {
+            Text("連線中…顯示上次的資料(\(time(savedAt)))")
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal).padding(.vertical, 10)
+                .background(Color.orange.opacity(0.16))
+                .accessibilityIdentifier("board-cache-banner")
+        }
+    }
+
+    private func time(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+}
 
 private struct DemoBanner: View {
     @Environment(AppModel.self) private var model
@@ -239,6 +260,7 @@ struct BoardTab: View {
         @Bindable var model = model
         NavigationStack {
             BoardView()
+                .safeAreaInset(edge: .top, spacing: 0) { CachedBoardBanner() }
                 .overlay { BallLayer() }
                 .modifier(ProjectChrome())
                 .toolbar {
@@ -288,7 +310,7 @@ struct WebModeTab: View {
                 if model.isDemo {
                     DemoWebUnavailableView()
                         .overlay { BallLayer() }
-                } else if model.current != nil && model.keepsContent {
+                } else if model.current != nil && model.keepsContent && !model.showingCachedBoard {
                     ZStack {
                         WebContainer(token: attachToken)
                             .opacity(nativeTerminal ? 0 : 1)
