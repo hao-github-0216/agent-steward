@@ -267,6 +267,18 @@ try:
             container = Path(run(['xcrun', 'simctl', 'get_app_container', device, BUNDLE, 'data']))
             screenshot = OUT / ('p2-' + family + '.png')
             shutil.copyfile(container / 'Documents/mosh-p2.png', screenshot)
+            longpress = xcode('test-without-building', device, OUT / ('longpress-' + family + '.log'),
+                              ['-only-testing:StewardUITests/MoshLongPressSelectTests'], environment, [p0_key, server.password])
+            for case in ['testLongPressDragShowsSelectionAndCopies', 'testDirectDragStillSendsWheelWithoutSelection']:
+                if not re.search(r'Test Case .*MoshLongPressSelectTests.*' + case + r'.*passed', longpress):
+                    raise RuntimeError(f'{family} long-press selection case did not pass: {case}')
+            for line in longpress.splitlines():
+                if 'Test Case ' in line and 'MoshLongPressSelectTests' in line:
+                    print(line, flush=True)
+            runner = Path(run(['xcrun', 'simctl', 'get_app_container', device, BUNDLE + '.uitests.xctrunner', 'data']))
+            selection_screenshot = OUT / ('longpress-' + family + '.png')
+            shutil.copyfile(runner / 'Documents/longpress.png', selection_screenshot)
+            print(f'PASS: {family} long-press selection, copy, and direct-drag wheel (not skipped); screenshot={selection_screenshot}', flush=True)
             stop_owned(pid, owned[pid])
             server.close()
             print(f'PASS: {family} native mosh integration (not skipped); screenshot={screenshot}', flush=True)
