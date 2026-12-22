@@ -509,7 +509,11 @@ test("/api/connection:隔離管家未登入回 401,登入後回本機連線狀�
 	assert.equal(status.termHeartbeat, true);
 	assert.deepEqual(status.client, { via: "local" });
 	assert.equal(status.peer, null);
-	assert.ok(status.at >= start && status.at <= Date.now());
+	// at 是管家子程序的時間,start 是測試程序的時間。Windows 上 V8 每個程序各自用粗精度(約 15.6ms)的系統時間起算,
+	// 兩個程序的 Date.now() 可能差幾毫秒,所以容許 1 秒誤差;仍能抓到回傳舊快取或單位錯成秒
+	const SKEW = 1000;
+	assert.ok(Number.isInteger(status.at));
+	assert.ok(status.at >= start - SKEW && status.at <= Date.now() + SKEW, `at=${status.at} start=${start}`);
 });
 
 test("真 ttyd 端對端:初始 JSON、INPUT、壓縮 OUTPUT,結束後沒有留下 ttyd", { timeout: 20000 }, async (t) => {
