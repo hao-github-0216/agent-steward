@@ -125,6 +125,10 @@ const sessions = new Map<string, Session>();
 let sessionsSavedAt = Date.now();
 const sessionId = (token: string) => createHash("sha256").update(token).digest("hex");
 const expired = (s: Session, now: number) => s.until <= now || s.lastUsedAt + IDLE_MS <= now;
+export function sessionLive(id: string): boolean {
+	const s = sessions.get(id);
+	return !!s && !expired(s, Date.now());
+}
 try {
 	if (existsSync(SESS_FILE)) {
 		let dropped = false;

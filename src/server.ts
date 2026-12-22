@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import type { Duplex } from "node:stream";
 import { appendFileSync, closeSync, mkdirSync, openSync, statSync as fileStat } from "node:fs";
-import { authorize, authorizeTerminal, authAllowed, clientAddress, currentSetupCode, hasDesktopToken, hasLocalToken, hasPassword, hasSetupCode, isPureLocal, listSessions, lock, login, logout, recordAuthFailure, revokeOthers, revokeSession, setPassword, unlock, unlockSession, issueSession } from "./terminal-auth.ts";
+import { authorize, authorizeTerminal, authAllowed, clientAddress, currentSetupCode, hasDesktopToken, hasLocalToken, hasPassword, hasSetupCode, isPureLocal, listSessions, lock, login, logout, recordAuthFailure, revokeOthers, revokeSession, sessionLive, setPassword, unlock, unlockSession, issueSession } from "./terminal-auth.ts";
 import { addCredential, addDeviceKey, hasCredentialFor, hasDeviceKey, hostIsIp, listCredentials, listDeviceKeys, newChallenge, removeCredential, removeDeviceKey, userId as webauthnUserId, verifyDeviceLogin, verifyLogin, verifyRegistration } from "./webauthn.ts";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { networkInterfaces } from "node:os";
@@ -23,7 +23,7 @@ import { stewardAuth } from "./auth-store.ts";
 import { buildLatex } from "./latex.ts";
 import { PasteError, savePastedImage } from "./term-paste.ts";
 import { bridgeTerminalSocket } from "./term-proxy.ts";
-import { closeMoshSession, MoshError, moshStatus, startMoshSession, tailnetIPv4 } from "./mosh.ts";
+import { closeMoshSession, closeMoshSessionsWhere, MoshError, moshStatus, startMoshSession, tailnetIPv4 } from "./mosh.ts";
 import { findSnapPane, parseSnap, snapPrompt, terminalContext } from "./snap.ts";
 import { pluginEnabled, pluginList, removePluginFiles, togglePlugin } from "./plugins.ts";
 import { handleDav, officeEditing, officeLink, officeRestore, officeVersionFile, officeVersions } from "./office-dav.ts";
@@ -215,7 +215,17 @@ async function connectionStatus(req: IncomingMessage) {
 	return { termHeartbeat: true, client: { via }, peer: found?.peer ?? null, at: Date.now() };
 }
 
+async function reapMosh(): Promise<void> {
+	try {
+		await closeMoshSessionsWhere((owner) => /^[a-f0-9]{64}$/.test(owner) && !sessionLive(owner));
+	} catch {
+		console.error("[mosh] Unable to close sessions for revoked or expired sign-ins");
+	}
+}
+
 export function startServer(store: Store, steward: Steward, watcher: Watcher): () => Promise<void> {
+	void reapMosh();
+	const moshReaper = setInterval(() => void reapMosh(), 10 * 60_000).unref();
 	const clients = new Set<ServerResponse>();
 	store.onChange((what) => {
 		for (const c of clients) c.write(`data: ${JSON.stringify({ what })}\n\n`);
@@ -703,6 +713,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				}
 				if (req.method === "POST" && path === "/api/auth/logout") {
 					res.writeHead(200, { "content-type": "application/json; charset=utf-8", "set-cookie": logout(req), "cache-control": "no-store" });
+					void reapMosh();
 					return res.end(JSON.stringify({ ok: true }));
 				}
 				if (req.method === "POST" && (path === "/api/auth/unlock" || path === "/api/auth/lock")) {
@@ -816,11 +827,15 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				const sessMatch = path.match(/^\/api\/auth\/sessions\/([a-f0-9]{16})$/);
 				if (sessMatch && req.method === "DELETE") {
 					if (!(await requireUnlocked(req, res))) return;
-					return revokeSession(sessMatch[1]).revoked ? send(res, 200, { ok: true }) : send(res, 404, { error: tr("找不到這個登入工作階段") });
+					if (!revokeSession(sessMatch[1]).revoked) return send(res, 404, { error: tr("找不到這個登入工作階段") });
+					void reapMosh();
+					return send(res, 200, { ok: true });
 				}
 				if (req.method === "POST" && path === "/api/auth/sessions/revoke-others") {
 					if (!(await requireUnlocked(req, res))) return;
-					return send(res, 200, { ...revokeOthers(req) });
+					const r = revokeOthers(req);
+					void reapMosh();
+					return send(res, 200, { ...r });
 				}
 				if (req.method === "POST" && path === "/api/auth/password") {
 					const b = await body(req);
@@ -1877,6 +1892,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 	return async () => {
 		offChatChange();
 		offChatAppend();
+		clearInterval(moshReaper);
 		clearTimeout(integrityTimer);
 		for (const client of clients) client.end();
 		await Promise.all([...listening.values()].map((server) => new Promise<void>((done) => server.close(() => done()))));

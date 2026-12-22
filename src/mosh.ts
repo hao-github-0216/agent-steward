@@ -187,6 +187,20 @@ export function startMoshSession(owner: string): Promise<{ host: string; port: n
 	});
 }
 
+export function closeMoshSessionsWhere(dead: (owner: string) => boolean): Promise<number> {
+	return exclusive(async () => {
+		let closed = 0;
+		for (const s of sessions.filter((s) => dead(s.owner))) {
+			await stopPid(s.pid);
+			sessions = sessions.filter((session) => session !== s);
+			saveSessions();
+			logSession("revoke", s);
+			closed++;
+		}
+		return closed;
+	});
+}
+
 export function closeMoshSession(owner: string, port: number): Promise<boolean> {
 	return exclusive(async () => {
 		pruneSessions();

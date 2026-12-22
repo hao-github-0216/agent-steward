@@ -409,3 +409,83 @@ test("real mosh E2E: API -> PTY client -> P1_42 -> close terminates server", { t
 	await waitFor(() => !alive(stored.pid), 3000, "Real mosh-server PID survived close");
 	assert.ok(!api.output().includes(session.key), "Steward logs must not contain the real key");
 });
+
+test("closeMoshSessionsWhere closes only matching owners and preserves other sessions", async (t) => {
+	const { closeMoshSessionsWhere } = await import("../src/mosh.ts");
+	useFake(t);
+	for (const owner of ["revoked-owner", "live-owner", "revoked-owner", "desktop", "local"]) await startMoshSession(owner);
+	const before = records();
+	assert.equal(before.length, 5);
+	assert.ok(before.every((s) => alive(s.pid)));
+	const removed = before.filter((s) => s.owner === "revoked-owner");
+	const kept = before.filter((s) => s.owner !== "revoked-owner");
+	assert.equal(await closeMoshSessionsWhere(() => false), 0);
+	assert.deepEqual(records(), before);
+	assert.equal(await closeMoshSessionsWhere((owner) => owner === "revoked-owner"), 2);
+	await waitFor(() => removed.every((s) => !alive(s.pid)), 3000, "Matching mosh processes did not exit");
+	assert.deepEqual(records(), kept);
+	assert.ok(kept.every((s) => alive(s.pid)), "Nonmatching owners must stay alive");
+	assert.equal(await closeMoshSessionsWhere((owner) => owner === "revoked-owner"), 0);
+});
+
+for (const action of ["revoke-session", "revoke-others", "logout"]) {
+	test(`real mosh revocation E2E: ${action} terminates B within 3s and preserves A`, { timeout: 30000 }, async (t) => {
+		assert.ok(existsSync(REAL_SERVER), "Revocation E2E requires the real Homebrew mosh-server");
+		const herdr = join(HOME, `${action}-herdr`);
+		writeFileSync(herdr, "#!/bin/sh\nexec /bin/bash --norc --noprofile\n", { mode: 0o755 });
+		const api = await launch(t, REAL_SERVER, { HERDR_BIN_PATH: herdr });
+		const cookieA = await api.login(), cookieB = await api.login();
+		const started = [];
+		t.after(async () => {
+			for (const s of started) {
+				if (!/^(?:\S*\/)?mosh-server(?:\s|$)/.test(await commandOf(s.pid))) continue;
+				process.kill(s.pid, "SIGTERM");
+				await waitFor(() => !alive(s.pid), 3000, "Revocation fixture mosh-server did not exit during cleanup");
+			}
+		});
+		for (const cookie of [cookieA, cookieB]) {
+			const response = await api.request("/api/mosh/session", { method: "POST", cookie, body: {} });
+			assert.equal(response.status, 200, "Each login should start a real mosh-server");
+			const session = await response.json();
+			const stored = records(api.data).find((s) => s.port === session.port);
+			assert.ok(stored, "Started mosh-server must be recorded");
+			started.push(stored);
+			assert.match(stored.owner, /^[a-f0-9]{64}$/);
+			assert.ok(alive(stored.pid));
+			assert.match(await commandOf(stored.pid), /^(?:\S*\/)?mosh-server(?:\s|$)/);
+		}
+		const [a, b] = started;
+		assert.notEqual(a.owner, b.owner, "A and B must be separate sign-ins");
+		assert.notEqual(a.pid, b.pid, "A and B must own separate mosh-server processes");
+		let path, method, cookie;
+		if (action === "revoke-session") {
+			const response = await api.request("/api/auth/sessions", { cookie: cookieA });
+			assert.equal(response.status, 200);
+			const { sessions } = await response.json();
+			const other = sessions.find((s) => s.id === b.owner.slice(0, 16));
+			assert.ok(other && !other.current, "A must see B as another sign-in");
+			path = `/api/auth/sessions/${other.id}`;
+			method = "DELETE";
+			cookie = cookieA;
+		} else {
+			path = action === "revoke-others" ? "/api/auth/sessions/revoke-others" : "/api/auth/logout";
+			method = "POST";
+			cookie = action === "logout" ? cookieB : cookieA;
+		}
+		const revokedAt = Date.now();
+		const response = await api.request(path, { method, cookie, body: {} });
+		assert.equal(response.status, 200);
+		assert.deepEqual(await response.json(), action === "revoke-others" ? { ok: true, revoked: 1 } : { ok: true });
+		await waitFor(() => !alive(b.pid), 3000, "B's real mosh-server survived sign-in revocation");
+		const elapsed = Date.now() - revokedAt;
+		assert.ok(elapsed <= 3000, "B's real mosh-server must exit within 3 seconds of revocation");
+		assert.ok(alive(a.pid), "A's mosh-server must survive B's revocation");
+		assert.deepEqual(records(api.data), [a]);
+		const statusB = await api.request("/api/auth/status", { cookie: cookieB });
+		assert.equal((await statusB.json()).authed, false);
+		const statusA = await api.request("/api/mosh/status", { cookie: cookieA });
+		assert.equal(statusA.status, 200, "A's sign-in must remain usable");
+		await statusA.arrayBuffer();
+		t.diagnostic(`${action}: started real mosh-server A pid=${a.pid}, B pid=${b.pid}; B exited in ${elapsed}ms; A remains alive`);
+	});
+}
