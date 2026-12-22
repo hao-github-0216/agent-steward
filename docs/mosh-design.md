@@ -49,6 +49,7 @@ App(SwiftTerm 畫面 + mosh 用戶端)
 ### 工作階段的擁有者、限制與關閉
 
 - owner 用登入檢查回傳的 session id;本機或桌面登入沒有 session 時,改用 user。
+- 撤銷單一登入、登出其他裝置或自己登出後,關閉該登入開的 mosh-server;管家啟動時與之後每 10 分鐘也會檢查登入是否已撤銷或過期,但不處理 `desktop`、`local` 等非登入工作階段的 owner。
 - 同一個 owner 同時最多 3 個工作階段;建立第 4 個時,對最舊的程序送 SIGTERM。建立與關閉依序處理,避免同時請求超過上限。
 - 記憶體與 `<DATA_DIR>/run/mosh-sessions.json` 只存 `{ pid, port, owner, createdAt }`。檔案權限是 600,不含金鑰。管家重新啟動時會載入清單,不會因重新啟動而關閉仍在使用的工作階段。
 - 啟動時與工作階段操作、狀態查詢時,用 `process.kill(pid, 0)` 移除已經不存在的 PID。
@@ -78,34 +79,33 @@ mosh 走 UDP 60000–61000(mosh 預設範圍,mosh-server 會自己挑沒人用�
 
 ### mosh 用戶端
 
-- 用 mosh 1.4.0 官方原始碼,寫一支 `scripts/build-mosh-ios.sh`,編成 `Mosh.xcframework`(iPhone 實機 + 模擬器)。
-  - 依賴 protobuf(BSD,版本固定)。
-  - 加密用 Apple CommonCrypto(`--with-crypto-library=apple-common-crypto`),不需要 OpenSSL。
-  - 原始碼網址和 SHA-256 記在 `components.json`,跟 ttyd 的做法一樣。
-- mosh 的用戶端原本直接讀寫 stdin / stdout。包一層 C 介面:
-  - `mosh_start(host, port, key, cols, rows, 寫出回呼)`
-  - `mosh_input(bytes)`、`mosh_resize(cols, rows)`、`mosh_stop()`
-  - 在背景執行緒跑,畫面輸出經回呼交給 Swift。
-- 打字先在手機上顯示(local echo)是 mosh 用戶端內建的功能,直接沿用。
+- 使用 mosh 1.4.0 官方原始碼與 protobuf-lite 21.12，由 `scripts/build-mosh-ios.sh` 編成 `Mosh.xcframework`，支援 arm64 iPhone 實機與模擬器。加密沿用 Apple CommonCrypto。
+- `MoshSession` 包裝 C 介面，在背景執行 mosh，將輸出與狀態回呼送回主執行緒。打字預測沿用 mosh 的 local echo。
+- `running` 只代表本地執行緒已啟動；`connected`（狀態值 4）在首次收到伺服器遠端狀態時送出一次。初始化畫面與本地通知不算連線成功。
 
-### 終端機畫面
+### 終端機畫面與輸入
 
-- 用 [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm)(MIT,跟 GPLv3 相容)顯示 mosh 送來的畫面。
-- 現有的原生快捷列(`TerminalKeyBar`)現在是呼叫網頁的 `window.termKeys`。改成一個共用介面,背後可以是網頁終端機,也可以是 mosh 終端機。
-- 複製:herdr 送出 OSC 52 時,直接寫進 `UIPasteboard`。原生 App 沒有網頁「要在手勢當下才能寫剪貼簿」的限制,前面查到的複製失敗問題在 mosh 模式下不會發生。
-- 貼上:原生「貼上」按鈕讀到文字後送進 mosh。
-- 字體大小、herdr 快捷鍵、圖片貼上沿用現有功能。
+- 使用 [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) 1.99.6（MIT，SPM 固定版本）顯示原生畫面。背景為 `#1d2021`，前景為 `#ebdbb2`。
+- `TerminalTarget` 是快捷列與輸入框的共用介面。mosh 連上時交給 `MoshTerminalController`；其他狀態維持 WebStore 的操作。
+- 原有 WebContainer 持續存在；連線中、mosh 畫面或錯誤畫面疊在它上方，不影響其他分頁使用網頁。
+- SwiftTerm 輸出交給 `feed`，輸入送進 MoshSession，尺寸改變時通知 mosh。herdr 快捷鍵與 Ctrl／Alt 的位元組編碼沿用網頁。
+- OSC 52 直接寫入 `UIPasteboard`，並顯示「已複製 N 字」。不接受遠端讀取剪貼簿。
+- 文字貼上遵守終端機的 bracketed paste 模式。圖片使用 `/api/terminal/paste-image` 上傳，收到路徑後以 bracketed paste 送入 mosh。
+- 字體大小預設 15，範圍 10–24。原生端以 UserDefaults 的 `steward.font` 儲存，並與網頁同名的 localStorage 設定同步。
+- mosh 模式點「⌨︎」後，15 秒內再點終端機才叫出軟體鍵盤；再次按按鈕會收起鍵盤。網頁模式保持原有原生輸入框的行為。
 
-### 連線方式與自動退回
+### 連線方式、生命週期與自動退回
 
-- 設定 → 終端機:「連線方式」選「自動(優先 mosh)」、「只用 mosh」或「網頁」。預設是自動。
-- 「只用 mosh」連不上時顯示錯誤,不退回;用來確認 mosh 有沒有在用。
-- 自動模式:先要 mosh 工作階段,5 秒內沒收到 mosh 的回應就改用網頁終端機,並在標頭顯示「網頁(mosh 連不上)」。
-- 金鑰存在鑰匙圈。App 回前景時,只要 mosh-server 還在,就用同一把金鑰接回原本的工作階段,不必重開。
+- 設定 → 一般 → 終端機提供「自動（優先 mosh）」、「只用 mosh」與「網頁」，以 UserDefaults 儲存；預設為自動。
+- 進入終端機分頁後向 `/api/mosh/session` 要工作階段。從開始請求起計時 5 秒，只有收到 `connected` 才取消計時，不能用本地輸出判斷成功。
+- 自動模式遇到 API 錯誤或連線逾時時停止 mosh、盡力呼叫 close API，並顯示網頁。只用 mosh 時顯示安全的錯誤原因與「重試」，不退回。
+- 金鑰只在記憶體中使用，不寫入鑰匙圈、UserDefaults、log 或畫面。API 使用沒有磁碟快取的 URLSession，錯誤訊息不包含原始回應或底層錯誤。
+- App 回前景時保留仍在執行的工作階段，讓 mosh 自行恢復 UDP 連線。只有工作階段已停止或失敗時才重新建立。
+- 切換專案時呼叫 `/api/terminal/focus`，並保留 OSC 0／2 的標題供確認目前 space。改選網頁或重設登入連線時停止並關閉工作階段；逾時後才收到的 API 工作階段也會關閉。
 
-### 連線品質顯示
+### 狀態標示
 
-沿用這次在網頁加的標頭顯示。mosh 模式下,延遲改用 mosh 自己量到的來回時間,另外標示「mosh」。
+終端機右上角的 VoiceOver 可讀膠囊依狀態顯示「mosh 連線中…」、「mosh」、「網頁（mosh 連不上）」或「mosh 已中斷」。本階段不提供 mosh RTT 數值，網頁原有的連線品質顯示保持不變。
 
 ## 遵守 GPL 要做的事
 

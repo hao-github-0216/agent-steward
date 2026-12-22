@@ -6,6 +6,7 @@ final class MoshSession {
         case running = 1
         case stopped = 2
         case failed = 3
+        case connected = 4
     }
 
     enum SessionError: Error {

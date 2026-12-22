@@ -10,6 +10,8 @@ final class MoshP0Tests: XCTestCase {
             throw XCTSkip("Run with sh scripts/run-mosh-p0-test.sh to provide a mosh-server.")
         }
         let key = try XCTUnwrap(environment["MOSH_KEY"], "MOSH_KEY is required with MOSH_PORT")
+        let connected = expectation(description: "Receive the first remote state")
+        var connectedCount = 0
         let roundTrip = expectation(description: "Receive P0_42 from the remote shell")
         let resized = expectation(description: "Receive a reply after resizing to 101 by 37")
         let afterStop = expectation(description: "No output or state callback after stop")
@@ -47,6 +49,9 @@ final class MoshP0Tests: XCTestCase {
                 callbackCount += 1
                 if stopped {
                     afterStop.fulfill()
+                } else if state == .connected {
+                    connectedCount += 1
+                    connected.fulfill()
                 } else if state == .failed {
                     XCTFail(message)
                 }
@@ -54,6 +59,8 @@ final class MoshP0Tests: XCTestCase {
         )
         defer { session.stop() }
 
+        await fulfillment(of: [connected], timeout: 10)
+        XCTAssertEqual(connectedCount, 1)
         XCTAssertTrue(session.send("echo P0_$((40+2))\r"))
         await fulfillment(of: [roundTrip], timeout: 10)
         XCTAssertTrue(foundRoundTrip)
@@ -62,6 +69,7 @@ final class MoshP0Tests: XCTestCase {
         XCTAssertTrue(session.send("stty size; echo R0_$((20+3))\r"))
         await fulfillment(of: [resized], timeout: 10)
         XCTAssertTrue(foundResize)
+        XCTAssertEqual(connectedCount, 1)
 
         session.stop()
         stopped = true

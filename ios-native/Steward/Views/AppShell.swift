@@ -8,6 +8,7 @@ import SwiftUI
 struct AppShell: View {
     @Environment(AppModel.self) private var model
     @State private var chatDetent: PresentationDetent = .large
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     private var ready: Bool { model.phase == .ready }
@@ -70,6 +71,26 @@ struct AppShell: View {
             if case .split(let p) = sheet { SplitProjectView(projectId: p) } else { WebSheetView(sheet: sheet) }
         }
         .sheet(isPresented: $model.showProjectPicker, onDismiss: { model.drainPending() }) { ProjectPicker() }
+        .onChange(of: model.mode, initial: true) { _, mode in
+            if mode != .terminal { model.mosh.surface?.resignFirstResponder() }
+            model.updateTerminalConnection()
+        }
+        .onChange(of: model.phase) { _, phase in
+            if phase == .setup { model.mosh.close() }
+            else if case .needPassword = phase { model.mosh.close() }
+            else { model.updateTerminalConnection() }
+        }
+        .onChange(of: model.currentProjectId) { _, project in
+            if model.mode == .terminal { model.mosh.focus(project: project); model.updateTerminalConnection() }
+        }
+        .onChange(of: model.mosh.connectionMethod) { _, _ in model.updateTerminalConnection() }
+        .onChange(of: model.mosh.fontSize) { _, _ in model.web.applyTerminalFont() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, model.phase == .ready, !model.isDemo {
+                model.mosh.becameActive()
+                model.updateTerminalConnection()
+            }
+        }
         .onChange(of: sizeClass, initial: true) { _, c in model.compact = c != .regular }
         .onChange(of: floating, initial: true) { _, value in model.chatFloating = value }
         .onChange(of: model.showChat) { _, shown in
@@ -256,6 +277,9 @@ struct WebModeTab: View {
 
     private var regularPad: Bool { UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular }
     private var showsTerminalKeys: Bool { mode == .terminal && !model.isDemo && model.current != nil && model.phase == .ready }
+    private var nativeTerminal: Bool {
+        mode == .terminal && [.connecting, .mosh, .failed].contains(model.mosh.state)
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -265,15 +289,24 @@ struct WebModeTab: View {
                     DemoWebUnavailableView()
                         .overlay { BallLayer() }
                 } else if model.current != nil && model.keepsContent {
-                    WebContainer(token: attachToken)
-                        .overlay { BallLayer() }
+                    ZStack {
+                        WebContainer(token: attachToken)
+                            .opacity(nativeTerminal ? 0 : 1)
+                            .allowsHitTesting(!nativeTerminal)
+                            .accessibilityHidden(nativeTerminal)
+                        if nativeTerminal { MoshTerminalPane(controller: model.mosh) }
+                    }
+                    .overlay { BallLayer() }
+                    .overlay(alignment: .topTrailing) {
+                        if mode == .terminal { MoshStatusCapsule(controller: model.mosh) }
+                    }
                 } else {
                     ContentUnavailableView("還沒有專案", systemImage: "tray")
                 }
             }
             .overlay(alignment: .bottomLeading) {
-                if showsTerminalKeys, model.mode == .terminal {
-                    TerminalInput(isTyping: $model.termTyping, onText: model.web.termType, onKey: model.web.termKey)
+                if showsTerminalKeys, model.mode == .terminal, !nativeTerminal {
+                    TerminalInput(isTyping: $model.termTyping, target: model.terminalTarget)
                         .frame(width: 1, height: 1)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)

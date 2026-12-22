@@ -1,6 +1,363 @@
 {
   "sourceLanguage": "zh-Hant",
   "strings": {
+    "這個平台不支援 mosh": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This platform does not support mosh"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "這個平台不支援 mosh"
+          }
+        }
+      }
+    },
+    "管家尚未安裝 mosh-server": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh-server is not installed on Steward"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管家尚未安裝 mosh-server"
+          }
+        }
+      }
+    },
+    "管家沒有可用的 Tailscale IPv4 位址": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steward has no available Tailscale IPv4 address"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管家沒有可用的 Tailscale IPv4 位址"
+          }
+        }
+      }
+    },
+    "連不上管家的 mosh API": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot reach Steward’s mosh API"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連不上管家的 mosh API"
+          }
+        }
+      }
+    },
+    "請先登入並解鎖管家，再重試 mosh": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in and unlock Steward, then retry mosh"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先登入並解鎖管家，再重試 mosh"
+          }
+        }
+      }
+    },
+    "管家的 mosh 回應格式不正確": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Steward returned an invalid mosh response"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管家的 mosh 回應格式不正確"
+          }
+        }
+      }
+    },
+    "無法啟動 mosh 工作階段": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot start the mosh session"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法啟動 mosh 工作階段"
+          }
+        }
+      }
+    },
+    "5 秒內未連上 mosh，請檢查 UDP 連線": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh did not connect within 5 seconds. Check the UDP connection."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5 秒內未連上 mosh，請檢查 UDP 連線"
+          }
+        }
+      }
+    },
+    "mosh 工作階段已結束": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The mosh session has ended"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh 工作階段已結束"
+          }
+        }
+      }
+    },
+    "圖片上傳失敗，請再試一次": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Image upload failed. Please try again."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "圖片上傳失敗，請再試一次"
+          }
+        }
+      }
+    },
+    "自動（優先 mosh）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic (prefer mosh)"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動（優先 mosh）"
+          }
+        }
+      }
+    },
+    "只用 mosh": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mosh only"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只用 mosh"
+          }
+        }
+      }
+    },
+    "先試 mosh，5 秒連不上就改用網頁終端機。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try mosh first; switch to the web terminal if it does not connect within 5 seconds."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先試 mosh，5 秒連不上就改用網頁終端機。"
+          }
+        }
+      }
+    },
+    "連不上時顯示錯誤，不改用網頁終端機。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show an error if mosh cannot connect. Do not switch to the web terminal."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連不上時顯示錯誤，不改用網頁終端機。"
+          }
+        }
+      }
+    },
+    "一律使用網頁終端機。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always use the web terminal."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一律使用網頁終端機。"
+          }
+        }
+      }
+    },
+    "mosh 連線中…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting to mosh…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh 連線中…"
+          }
+        }
+      }
+    },
+    "網頁（mosh 連不上）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Web (mosh unavailable)"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "網頁（mosh 連不上）"
+          }
+        }
+      }
+    },
+    "mosh 已中斷": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mosh disconnected"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh 已中斷"
+          }
+        }
+      }
+    },
+    "mosh 終端機": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mosh terminal"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh 終端機"
+          }
+        }
+      }
+    },
+    "終端機連線方式": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terminal connection method"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "終端機連線方式"
+          }
+        }
+      }
+    },
+    "已複製 %lld 字": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied %lld characters"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已複製 %lld 字"
+          }
+        }
+      }
+    },
     "輸入中": {
       "extractionState": "manual",
       "localizations": {

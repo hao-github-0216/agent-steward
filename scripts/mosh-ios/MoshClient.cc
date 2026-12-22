@@ -80,6 +80,11 @@ struct Client {
         try {
             STMClient session(host.c_str(), port.c_str(), key.c_str(),
                               input[1], output[1], control[1], cols, rows, stopping);
+            session.on_connected = [this] {
+                if (!stopping.load() && on_state) {
+                    on_state(context, MOSH_STATE_CONNECTED, "Mosh server connected");
+                }
+            };
             session.init();
             if (!session.main() && !stopping.load()) failed.store(true);
             session.shutdown();

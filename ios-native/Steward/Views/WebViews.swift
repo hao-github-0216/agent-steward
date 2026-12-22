@@ -17,6 +17,7 @@ enum WebSession {
 @MainActor
 final class WebStore {
     weak var model: AppModel?
+    let mosh = MoshTerminalController()
     private var main: WKWebView?
     private var loadTask: Task<Void, Never>?
     /// 網頁載好了沒(網頁送 ready 才算);還沒好之前叫的換模式、換專案,等 ready 時再對一次
@@ -85,6 +86,10 @@ final class WebStore {
         let fixProject = { if let id = model.currentProjectId, id != project { self.select(id) } }
         let fixMode = { if mode != Self.webMode(model.mode) { self.setMode(model.mode) } }
         if model.mode == .terminal { fixProject(); fixMode() } else { fixMode(); fixProject() }
+        if !model.terminalKeysFixture {
+            if UserDefaults.standard.object(forKey: "steward.font") != nil { applyTerminalFont() }
+            else { readTerminalFont() }
+        }
     }
 
     /// 切模式:看板時網頁也切回看板(藏著),在看板換專案才不會讓 herdr 跳過去;切到終端機時 herdr 跟著目前專案(跟網頁一樣)
@@ -126,6 +131,20 @@ final class WebStore {
         js("window.termKeys?.pasteImage(\(Self.jsString(data.base64EncodedString())), \(Self.jsString(type)))") // i18n-ok: 圖片資料與 MIME 類型
     }
 
+    func readTerminalFont() {
+        guard ready else { return }
+        main?.evaluateJavaScript("Number(localStorage.getItem('steward.font')) || 15") { [weak self] value, _ in
+            MainActor.assumeIsolated {
+                if let size = value as? Int { self?.mosh.setFontSize(size) }
+            }
+        }
+    }
+
+    func applyTerminalFont() {
+        let size = mosh.fontSize
+        js("localStorage.setItem('steward.font', '\(size)'); if (typeof fontSize !== 'undefined') { fontSize = \(size); applyFont(); }")
+    }
+
     func createSpace() { js("window.enterTerminal && enterTerminal({ create: true })") }
 
     /// 開支線(here = 同資料夾開,不建 worktree)
@@ -143,6 +162,7 @@ final class WebStore {
     }
 
     func reset() {
+        mosh.close()
         loadTask?.cancel()
         loadTask = nil
         main?.stopLoading()

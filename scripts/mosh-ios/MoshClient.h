@@ -10,13 +10,14 @@ extern "C" {
 enum {
     MOSH_STATE_RUNNING = 1,
     MOSH_STATE_STOPPED = 2,
-    MOSH_STATE_FAILED = 3
+    MOSH_STATE_FAILED = 3,
+    MOSH_STATE_CONNECTED = 4
 };
 
 typedef void (*mosh_output_cb)(void *ctx, const char *bytes, size_t len);
 typedef void (*mosh_state_cb)(void *ctx, int state, const char *message);
 
-/* Callbacks run on a background callback thread. Copy bytes before returning.
+/* Callbacks run on background threads. Copy bytes before returning.
    Serialize calls for each handle; do not stop a handle from its callbacks. */
 void *mosh_client_start(const char *host, const char *port, const char *key,
                         int cols, int rows, mosh_output_cb output,

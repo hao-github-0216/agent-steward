@@ -42,7 +42,7 @@ enum APIError: LocalizedError {
     }
 }
 
-struct API {
+struct API: MoshAPIClient {
     let base: URL
     /// 程式碼頁正在看的 worktree:程式碼頁的請求都加 ?wt=<id>,管家就改用那個 worktree 裡的專案資料夾
     var worktree: String? = nil
@@ -131,6 +131,79 @@ struct API {
         } catch {
             throw APIError.server(code, String(localized: "看不懂管家的回應(管家可能要更新)", bundle: AppLanguage.bundle))
         }
+    }
+
+    private static let moshTransport: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = .shared
+        configuration.httpShouldSetCookies = true
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 20
+        return URLSession(configuration: configuration)
+    }()
+
+    private func moshCall<T: Decodable>(_ request: URLRequest) async throws -> T {
+        let data: Data
+        let response: URLResponse
+        do { (data, response) = try await Self.moshTransport.data(for: request) }
+        catch { throw MoshFailure.network }
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 401 || code == 403 {
+            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if object?["locked"] as? Bool == true {
+                await MainActor.run {
+                    NotificationCenter.default.post(name: .stewardAPILocked, object: base)
+                }
+            }
+            throw MoshFailure.authentication
+        }
+        guard (200..<300).contains(code) else {
+            let reason = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["reason"] as? String
+            if code == 501 { throw reason == "unsupported" ? MoshFailure.unsupported : MoshFailure.missing }
+            if code == 503 { throw MoshFailure.noTailnet }
+            throw MoshFailure.start
+        }
+        guard let result = try? JSONDecoder().decode(T.self, from: data) else { throw MoshFailure.invalidResponse }
+        return result
+    }
+
+    struct MoshStatus: Decodable {
+        let available: Bool
+        let platform: String
+        let path: String?
+        let host: String?
+    }
+
+    func moshStatus() async throws -> MoshStatus {
+        try await moshCall(request("api/mosh/status"))
+    }
+
+    func createMoshSession() async throws -> MoshConnection {
+        let connection: MoshConnection = try await moshCall(request("api/mosh/session", method: "POST", body: [:]))
+        guard !connection.host.isEmpty, (1...65535).contains(connection.port), connection.withKey({ $0.utf8.count == 22 }) else {
+            try? await closeMoshSession(port: connection.port)
+            throw MoshFailure.invalidResponse
+        }
+        return connection
+    }
+
+    func closeMoshSession(port: Int) async throws {
+        struct Result: Decodable { let ok: Bool }
+        let _: Result = try await moshCall(request("api/mosh/session/close", method: "POST", body: ["port": port]))
+    }
+
+    func focusMoshTerminal(project: String) async throws {
+        try await focusTerminal(project: project, create: false)
+    }
+
+    func pasteTerminalImage(data: Data, type: String) async throws -> String {
+        struct Result: Decodable { let path: String }
+        var upload = try request("api/terminal/paste-image", method: "POST")
+        upload.setValue(type, forHTTPHeaderField: "content-type")
+        upload.httpBody = data
+        let result: Result = try await moshCall(upload)
+        return result.path
     }
 
     func authStatus() async throws -> AuthStatus {

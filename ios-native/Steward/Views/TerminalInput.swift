@@ -6,6 +6,12 @@ struct TerminalInput: UIViewRepresentable {
     var onText: (String) -> Void
     var onKey: (String) -> Void
 
+    init(isTyping: Binding<Bool>, target: any TerminalTarget) {
+        _isTyping = isTyping
+        onText = target.type
+        onKey = target.key
+    }
+
     func makeCoordinator() -> Coordinator {
         Coordinator(onText: onText, onKey: onKey, onEditingChange: { isTyping = $0 })
     }

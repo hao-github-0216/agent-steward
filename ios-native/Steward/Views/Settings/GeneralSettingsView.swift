@@ -3,6 +3,7 @@ import UIKit
 
 struct GeneralSettingsView: View {
     @Environment(SettingsStore.self) private var store
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         SettingsForm(String(localized: "一般", bundle: AppLanguage.bundle)) {
@@ -21,6 +22,21 @@ struct GeneralSettingsView: View {
                 }
                 .accessibilityIdentifier("ui.lang")
                 Text("網頁介面、安裝與更新程式、App 選單的語言。換了之後頁面會重新載入。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("終端機") {
+                Picker("終端機連線方式", selection: Binding(
+                    get: { model.mosh.connectionMethod },
+                    set: { model.mosh.connectionMethod = $0; model.updateTerminalConnection() }
+                )) {
+                    ForEach(MoshTerminalController.ConnectionMethod.allCases) { method in
+                        Text(method.title).tag(method)
+                    }
+                }
+                .accessibilityIdentifier("terminal-connection-method")
+                Text(model.mosh.connectionMethod.explanation)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

@@ -1,16 +1,17 @@
 --- a/src/frontend/stmclient.h
 +++ b/src/frontend/stmclient.h
-@@ -33,8 +33,7 @@
+@@ -33,8 +33,8 @@
  #ifndef STM_CLIENT_HPP
  #define STM_CLIENT_HPP
  
 -#include <sys/ioctl.h>
 -#include <termios.h>
 +#include <atomic>
++#include <functional>
  #include <string>
  
  #include "completeterminal.h"
-@@ -45,93 +44,44 @@
+@@ -45,93 +45,46 @@
  
  class STMClient {
  private:
@@ -41,6 +42,7 @@
    NetworkPointer network;
    Terminal::Display display;
 +  bool repaint_requested;
++  bool connected_notified = false;
  
 -  std::wstring connecting_notification;
 -  bool repaint_requested, lf_entered, quit_sequence_started;
@@ -70,6 +72,7 @@
  
 -  void resume( void ); /* restore state after SIGCONT */
 +public:
++  std::function<void()> on_connected;
 +  STMClient(const char *host, const char *service, const char *session_key,
 +            int input, int output, int control, int columns, int lines,
 +            const std::atomic<bool> &stop)
@@ -135,7 +138,7 @@
  #endif
 --- a/src/frontend/stmclient.cc
 +++ b/src/frontend/stmclient.cc
-@@ -31,550 +31,189 @@
+@@ -31,550 +31,193 @@
  */
  
  #include "config.h"
@@ -460,6 +463,10 @@
 +void STMClient::process_network_input()
  {
    network->recv();
++  if (!connected_notified && network->get_remote_state_num() > 0) {
++    connected_notified = true;
++    if (on_connected) on_connected();
++  }
 -  
 -  /* Now give hints to the overlays */
 -  overlays.get_notification_engine().server_heard( network->get_latest_remote_state().timestamp );

@@ -7,6 +7,9 @@ options:
   deploymentTarget:
     iOS: "17.0"
 packages:
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    exactVersion: 1.99.6
   # 原生排數學式(LaTeX → 圖),問管家的回答用
   SwiftMath:
     url: https://github.com/mgriebling/SwiftMath
@@ -37,6 +40,7 @@ targets:
       - framework: Vendor/Mosh.xcframework
         embed: false
       - package: SwiftMath
+      - package: SwiftTerm
       - target: StewardNotify
         embed: true
       - target: StewardWatch
