@@ -84,7 +84,14 @@ function useFake(t, opts) {
 	return fixture;
 }
 
-test("mosh executable override and Windows unsupported status", (t) => {
+// 假 mosh-server 是 shebang 腳本,而且 mosh 不支援 Windows;Windows 只跑最後的「不支援」測試
+const unix = { skip: process.platform === "win32" && "假 mosh-server 是 shebang 腳本,Windows 不支援 mosh" };
+
+test("Windows reports mosh as unsupported", { skip: process.platform !== "win32" && "只在 Windows 檢查" }, () => {
+	assert.deepEqual(moshStatus(), { available: false, platform: "unsupported" });
+});
+
+test("mosh executable override and Windows unsupported status", unix, (t) => {
 	const { path } = useFake(t);
 	assert.equal(moshServerPath(), path);
 	assert.deepEqual(moshStatus(), { available: true, platform: "ok", path });
@@ -113,7 +120,7 @@ test("bind override accepts only tailnet IPv4 or the loopback test address", asy
 	} finally { process.env.STEWARD_MOSH_BIND = "127.0.0.1"; }
 });
 
-test("parses the handshake and detached PID, strips HERDR variables, and persists no key", async (t) => {
+test("parses the handshake and detached PID, strips HERDR variables, and persists no key", unix, async (t) => {
 	const { path, dir } = useFake(t);
 	process.env.HERDR_BIN_PATH = join(HOME, "test-herdr");
 	process.env.HERDR_TEST_NESTED = "yes";
@@ -137,7 +144,7 @@ test("parses the handshake and detached PID, strips HERDR variables, and persist
 	await waitFor(() => !alive(stored.pid), 3000, "Closed mosh process did not exit");
 });
 
-test("four concurrent sessions keep only the newest three for that owner", async (t) => {
+test("four concurrent sessions keep only the newest three for that owner", unix, async (t) => {
 	useFake(t);
 	await startMoshSession("other-owner");
 	const other = records().find((s) => s.owner === "other-owner");
@@ -151,7 +158,7 @@ test("four concurrent sessions keep only the newest three for that owner", async
 	assert.ok(remaining.every((s) => alive(s.pid)));
 });
 
-test("close requires the same owner", async (t) => {
+test("close requires the same owner", unix, async (t) => {
 	useFake(t);
 	const result = await startMoshSession("close-owner");
 	const stored = records().find((s) => s.owner === "close-owner");
@@ -162,7 +169,7 @@ test("close requires the same owner", async (t) => {
 	assert.equal(await closeMoshSession(stored.owner, result.port), false);
 });
 
-test("close and the owner limit never kill a PID whose command is not mosh-server", async (t) => {
+test("close and the owner limit never kill a PID whose command is not mosh-server", unix, async (t) => {
 	const { dir } = useFake(t, { plainSleep: true });
 	for (let i = 0; i < 4; i++) await startMoshSession("wrong-command");
 	const pids = readFileSync(join(dir, "pids"), "utf8").trim().split(/\s+/).map(Number);
@@ -174,7 +181,7 @@ test("close and the owner limit never kill a PID whose command is not mosh-serve
 	assert.ok(!records().some((s) => s.pid === stored.pid));
 });
 
-test("each status call prunes exited processes", async (t) => {
+test("each status call prunes exited processes", unix, async (t) => {
 	useFake(t);
 	await startMoshSession("dead-owner");
 	const stored = records().find((s) => s.owner === "dead-owner");
@@ -184,7 +191,7 @@ test("each status call prunes exited processes", async (t) => {
 	assert.ok(!records().some((s) => s.pid === stored.pid));
 });
 
-test("startup reloads live records and removes dead PIDs", async (t) => {
+test("startup reloads live records and removes dead PIDs", unix, async (t) => {
 	const data = mkdtempSync(join(HOME, "reload-"));
 	const sleeper = spawn("/bin/sleep", ["120"], { stdio: "ignore" });
 	const exited = new Promise((resolve) => sleeper.once("close", resolve));
@@ -205,7 +212,7 @@ test("startup reloads live records and removes dead PIDs", async (t) => {
 	assert.equal(statSync(stateFile(data)).mode & 0o777, 0o600);
 });
 
-test("startup failure and the ten-second handshake timeout never expose output", { timeout: 18000 }, async (t) => {
+test("startup failure and the ten-second handshake timeout never expose output", { ...unix, timeout: 18000 }, async (t) => {
 	useFake(t, { failure: true });
 	await assert.rejects(startMoshSession("failed-owner"), (error) => error.reason === "start-failed" && !error.message.includes(FAKE_KEY));
 	useFake(t, { timeout: true });
@@ -280,7 +287,7 @@ async function launch(t, serverPath, extraEnv = {}) {
 	return { data, request, login, output: () => output };
 }
 
-test("API requires sign-in and unlock, returns status/session, and enforces session ownership", { timeout: 30000 }, async (t) => {
+test("API requires sign-in and unlock, returns status/session, and enforces session ownership", { ...unix, timeout: 30000 }, async (t) => {
 	const fake = fakeServer(t);
 	const api = await launch(t, fake.path);
 	for (const [path, method] of [["/api/mosh/status", "GET"], ["/api/mosh/session", "POST"], ["/api/mosh/session/close", "POST"]]) {
@@ -328,7 +335,7 @@ test("API requires sign-in and unlock, returns status/session, and enforces sess
 	assert.ok(!api.output().includes(stored.owner), "Logs must not contain the full owner id");
 });
 
-test("API returns 501 missing when the configured mosh-server does not exist", { timeout: 25000 }, async (t) => {
+test("API returns 501 missing when the configured mosh-server does not exist", { ...unix, timeout: 25000 }, async (t) => {
 	const api = await launch(t, join(HOME, "does-not-exist"));
 	const cookie = await api.login();
 	let r = await api.request("/api/mosh/status", { cookie });
@@ -339,7 +346,7 @@ test("API returns 501 missing when the configured mosh-server does not exist", {
 	assert.equal((await r.json()).reason, "missing");
 });
 
-test("API returns 503 with a null host when no permitted bind address is available", { timeout: 25000 }, async (t) => {
+test("API returns 503 with a null host when no permitted bind address is available", { ...unix, timeout: 25000 }, async (t) => {
 	const fake = fakeServer(t);
 	const api = await launch(t, fake.path, { STEWARD_MOSH_BIND: "0.0.0.0" });
 	const cookie = await api.login();
@@ -350,7 +357,7 @@ test("API returns 503 with a null host when no permitted bind address is availab
 	assert.equal((await r.json()).reason, "no-tailnet");
 });
 
-test("API startup errors contain no child output or key", { timeout: 25000 }, async (t) => {
+test("API startup errors contain no child output or key", { ...unix, timeout: 25000 }, async (t) => {
 	const fake = fakeServer(t, { failure: true });
 	const api = await launch(t, fake.path);
 	const cookie = await api.login();
@@ -361,7 +368,7 @@ test("API startup errors contain no child output or key", { timeout: 25000 }, as
 });
 
 const REAL_SERVER = "/opt/homebrew/bin/mosh-server", REAL_CLIENT = "/opt/homebrew/bin/mosh-client";
-test("real mosh E2E: API -> PTY client -> P1_42 -> close terminates server", { timeout: 35000 }, async (t) => {
+test("real mosh E2E: API -> PTY client -> P1_42 -> close terminates server", { ...unix, timeout: 35000 }, async (t) => {
 	if (!existsSync(REAL_SERVER) || !existsSync(REAL_CLIENT)) return t.skip("Homebrew mosh-server and mosh-client are not installed");
 	const herdr = join(HOME, "mosh-herdr");
 	writeFileSync(herdr, "#!/bin/sh\nexec /bin/bash --norc --noprofile\n", { mode: 0o755 });
@@ -410,7 +417,7 @@ test("real mosh E2E: API -> PTY client -> P1_42 -> close terminates server", { t
 	assert.ok(!api.output().includes(session.key), "Steward logs must not contain the real key");
 });
 
-test("closeMoshSessionsWhere closes only matching owners and preserves other sessions", async (t) => {
+test("closeMoshSessionsWhere closes only matching owners and preserves other sessions", unix, async (t) => {
 	const { closeMoshSessionsWhere } = await import("../src/mosh.ts");
 	useFake(t);
 	for (const owner of ["revoked-owner", "live-owner", "revoked-owner", "desktop", "local"]) await startMoshSession(owner);
@@ -429,8 +436,8 @@ test("closeMoshSessionsWhere closes only matching owners and preserves other ses
 });
 
 for (const action of ["revoke-session", "revoke-others", "logout"]) {
-	test(`real mosh revocation E2E: ${action} terminates B within 3s and preserves A`, { timeout: 30000 }, async (t) => {
-		assert.ok(existsSync(REAL_SERVER), "Revocation E2E requires the real Homebrew mosh-server");
+	test(`real mosh revocation E2E: ${action} terminates B within 3s and preserves A`, { ...unix, timeout: 30000 }, async (t) => {
+		if (!existsSync(REAL_SERVER)) return t.skip("Homebrew mosh-server is not installed");
 		const herdr = join(HOME, `${action}-herdr`);
 		writeFileSync(herdr, "#!/bin/sh\nexec /bin/bash --norc --noprofile\n", { mode: 0o755 });
 		const api = await launch(t, REAL_SERVER, { HERDR_BIN_PATH: herdr });

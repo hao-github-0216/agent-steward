@@ -169,5 +169,10 @@ jobs:
         with:
           node-version: 22.x
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      # 真的 mosh 端對端測試(test/mosh.test.mjs)需要 Homebrew 的 mosh-server 與 mosh-client;
+      # 其他平台沒裝 mosh,這些測試會標成略過
+      - name: Install mosh for the real mosh tests
+        if: runner.os == 'macOS'
+        run: brew install mosh
       - run: npm test
 
