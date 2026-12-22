@@ -1,0 +1,210 @@
+--- a/src/terminal/parser.cc
++++ b/src/terminal/parser.cc
+@@ -37,6 +37,7 @@
+ #include <stdint.h>
+ 
+ #include "parser.h"
++#include "mosh_utf8.h"
+ 
+ const Parser::StateFamily Parser::family;
+ 
+@@ -69,7 +70,7 @@
+ Parser::UTF8Parser::UTF8Parser()
+   : parser(), buf_len( 0 )
+ {
+-  assert( BUF_SIZE >= (size_t)MB_CUR_MAX );
++  assert( BUF_SIZE >= 4 );
+   buf[0] = '\0';
+ }
+ 
+@@ -85,9 +86,7 @@
+ 
+   buf[ buf_len++ ] = c;
+ 
+-  /* This function will only work in a UTF-8 locale. */
+   wchar_t pwc;
+-  mbstate_t ps = mbstate_t();
+ 
+   size_t total_bytes_parsed = 0;
+   size_t orig_buf_len = buf_len;
+@@ -98,7 +97,7 @@
+   while ( total_bytes_parsed != orig_buf_len ) {
+     assert( total_bytes_parsed < orig_buf_len );
+     assert( buf_len > 0 );
+-    size_t bytes_parsed = mbrtowc( &pwc, buf, buf_len, &ps );
++    size_t bytes_parsed = MoshUTF8::decode( &pwc, buf, buf_len );
+ 
+     /* this returns 0 when n = 0! */
+ 
+--- a/src/terminal/terminalframebuffer.h
++++ b/src/terminal/terminalframebuffer.h
+@@ -43,6 +43,7 @@
+ #include <list>
+ 
+ #include "shared.h"
++#include "mosh_utf8.h"
+ 
+ /* Terminal framebuffer */
+ 
+@@ -159,11 +160,8 @@
+ 	dest.push_back( static_cast<char>(c) );
+ 	return;
+       }
+-      static mbstate_t ps = mbstate_t();
+-      char tmp[MB_LEN_MAX];
+-      size_t ignore = wcrtomb(NULL, 0, &ps);
+-      (void)ignore;
+-      size_t len = wcrtomb(tmp, c, &ps);
++      char tmp[4];
++      size_t len = MoshUTF8::encode( tmp, c );
+       dest.append( tmp, len );
+     }
+ 
+@@ -174,11 +172,8 @@
+ 	contents.push_back( static_cast<char>(c) );
+ 	return;
+       }
+-      static mbstate_t ps = mbstate_t();
+-      char tmp[MB_LEN_MAX];
+-      size_t ignore = wcrtomb(NULL, 0, &ps);
+-      (void)ignore;
+-      size_t len = wcrtomb(tmp, c, &ps);
++      char tmp[4];
++      size_t len = MoshUTF8::encode( tmp, c );
+       contents.insert( contents.end(), tmp, tmp+len );
+     }
+ 
+--- a/src/terminal/terminal.cc
++++ b/src/terminal/terminal.cc
+@@ -37,6 +37,7 @@
+ #include <typeinfo>
+ 
+ #include "terminal.h"
++#include "mosh_wcwidth_table.h"
+ 
+ using namespace Terminal;
+ 
+@@ -66,7 +67,7 @@
+    * Check for printing ISO 8859-1 first, it's a cheap way to detect
+    * some common narrow characters.
+    */
+-  const int chwidth = ch == L'\0' ? -1 : ( Cell::isprint_iso8859_1( ch ) ? 1 : wcwidth( ch ));
++  const int chwidth = ch == L'\0' ? -1 : ( Cell::isprint_iso8859_1( ch ) ? 1 : mosh_wcwidth( ch ));
+ 
+   Cell *this_cell = fb.get_mutable_cell();
+ 
+--- a/src/frontend/terminaloverlay.cc
++++ b/src/frontend/terminaloverlay.cc
+@@ -37,6 +37,7 @@
+ #include <limits.h>
+ 
+ #include "terminaloverlay.h"
++#include "mosh_wcwidth_table.h"
+ 
+ using namespace Overlay;
+ 
+@@ -261,7 +262,7 @@
+     }
+ 
+     wchar_t ch = *i;
+-    int chwidth = ch == L'\0' ? -1 : wcwidth( ch );
++    int chwidth = ch == L'\0' ? -1 : mosh_wcwidth( ch );
+     Cell *this_cell = 0;
+ 
+     switch ( chwidth ) {
+@@ -743,7 +744,7 @@
+ 	    }
+ 	  }
+ 	}
+-      } else if ( (ch < 0x20) || (wcwidth( ch ) != 1) ) {
++      } else if ( (ch < 0x20) || (mosh_wcwidth( ch ) != 1) ) {
+ 	/* unknown print */
+ 	become_tentative();
+ 	//	fprintf( stderr, "Unknown print 0x%x\n", ch );
+--- /dev/null
++++ b/src/util/mosh_utf8.h
+@@ -0,0 +1,84 @@
++#ifndef MOSH_UTF8_H
++#define MOSH_UTF8_H
++
++#include <stddef.h>
++#include <stdint.h>
++#include <errno.h>
++#include <wchar.h>
++
++namespace MoshUTF8 {
++
++static inline size_t invalid_sequence()
++{
++  errno = EILSEQ;
++  return static_cast<size_t>(-1);
++}
++
++static inline size_t decode( wchar_t *character, const char *bytes, size_t length )
++{
++  if ( length == 0 ) return static_cast<size_t>(-2);
++  const unsigned char first = static_cast<unsigned char>(bytes[0]);
++  if ( first <= 0x7f ) {
++    *character = first;
++    return first == 0 ? 0 : 1;
++  }
++
++  size_t count;
++  uint32_t scalar;
++  if ( first >= 0xc2 && first <= 0xdf ) {
++    count = 2;
++    scalar = first & 0x1f;
++  } else if ( first >= 0xe0 && first <= 0xef ) {
++    count = 3;
++    scalar = first & 0x0f;
++  } else if ( first >= 0xf0 && first <= 0xf4 ) {
++    count = 4;
++    scalar = first & 0x07;
++  } else {
++    return invalid_sequence();
++  }
++
++  for ( size_t i = 1; i < count && i < length; ++i ) {
++    const unsigned char next = static_cast<unsigned char>(bytes[i]);
++    if ( (next & 0xc0) != 0x80 ) return invalid_sequence();
++    if ( i == 1 && ((first == 0xe0 && next < 0xa0)
++                   || (first == 0xed && next >= 0xa0)
++                   || (first == 0xf0 && next < 0x90)
++                   || (first == 0xf4 && next > 0x8f)) ) {
++      return invalid_sequence();
++    }
++    scalar = (scalar << 6) | (next & 0x3f);
++  }
++  if ( length < count ) return static_cast<size_t>(-2);
++  *character = static_cast<wchar_t>(scalar);
++  return count;
++}
++
++static inline size_t encode( char *bytes, wchar_t character )
++{
++  uint32_t scalar = static_cast<uint32_t>(character);
++  if ( scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff) ) scalar = 0xfffd;
++  if ( scalar <= 0x7f ) {
++    bytes[0] = static_cast<char>(scalar);
++    return 1;
++  }
++  if ( scalar <= 0x7ff ) {
++    bytes[0] = static_cast<char>(0xc0 | (scalar >> 6));
++    bytes[1] = static_cast<char>(0x80 | (scalar & 0x3f));
++    return 2;
++  }
++  if ( scalar <= 0xffff ) {
++    bytes[0] = static_cast<char>(0xe0 | (scalar >> 12));
++    bytes[1] = static_cast<char>(0x80 | ((scalar >> 6) & 0x3f));
++    bytes[2] = static_cast<char>(0x80 | (scalar & 0x3f));
++    return 3;
++  }
++  bytes[0] = static_cast<char>(0xf0 | (scalar >> 18));
++  bytes[1] = static_cast<char>(0x80 | ((scalar >> 12) & 0x3f));
++  bytes[2] = static_cast<char>(0x80 | ((scalar >> 6) & 0x3f));
++  bytes[3] = static_cast<char>(0x80 | (scalar & 0x3f));
++  return 4;
++}
++
++}
++#endif

@@ -28,7 +28,7 @@ mosh 使用這個資料夾的最小 config.h 及 Makefile，直接以 Xcode clan
 
 0001-ios-library.patch 將用戶端改為使用獨立的輸入、輸出及控制 socketpair。網路處理和輸出回呼各有一個背景執行緒；Swift 包裝把回呼轉到主佇列。停止時會等待兩個執行緒結束。控制通道傳遞大小變更，不讀取終端機大小或安裝訊號處理器。Display 固定使用 xterm-256color 能力。
 
-時間快取和壓縮緩衝區各執行緒獨立；封包計數器以互斥鎖保護。UTF-8 locale 只套用在用戶端的工作執行緒，不變更 App 的全域 locale。
+時間快取和壓縮緩衝區各執行緒獨立；封包計數器以互斥鎖保護。0002-utf8-without-locale.patch 使用內建 UTF-8 解碼、編碼與 macOS en_US.UTF-8 字寬區間表，讓用戶端不依賴系統語系；表由 gen-wcwidth.c 產生，建置時直接使用已產生的 mosh_wcwidth_table.h。測試開關 STEWARD_MOSH_TEST_C_LOCALE=1 只讓 mosh 工作執行緒使用 C 語系，不變更 App 的全域語系。
 
 ## C 與 Swift 介面
 

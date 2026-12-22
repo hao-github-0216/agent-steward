@@ -288,7 +288,10 @@ finally:
         server.close()
     for pid, expected in owned.items():
         stop_owned(pid, expected)
-    remaining = mosh_pids() - baseline
+    # 測試開的 mosh-server 一定綁 -i 127.0.0.1;使用者自己的 Moshi 連線不綁 127.0.0.1,測試期間開關不算殘留
+    remaining = {pid for pid in mosh_pids() - baseline
+                 if ' -i 127.0.0.1 ' in subprocess.run(['ps', '-o', 'command=', '-p', str(pid)],
+                                                      text=True, capture_output=True).stdout + ' '}
     if remaining:
         raise RuntimeError('Non-baseline mosh-server PIDs remain: ' + str(sorted(remaining)))
     print('PASS: no new mosh-server PIDs remain; isolated Steward processes stopped', flush=True)

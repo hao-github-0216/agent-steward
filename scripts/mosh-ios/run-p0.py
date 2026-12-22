@@ -37,6 +37,12 @@ BOOTSTATUS_TIMEOUT_SECONDS = 180
 CASE_RE = re.compile(
     r"Test Case .*MoshP0Tests.*testRoundTripResizeAndStop.*(passed|skipped)"
 )
+UTF8_CASE_RE = re.compile(
+    r"Test Case .*MoshUTF8Tests.*testRoundTripUTF8ScreenAndColumns(?!InCLocale).*(passed|skipped)"
+)
+UTF8_C_CASE_RE = re.compile(
+    r"Test Case .*MoshUTF8Tests.*testRoundTripUTF8ScreenAndColumnsInCLocale.*(passed|skipped)"
+)
 
 
 class P0Error(Exception):
@@ -89,15 +95,17 @@ def generate_project():
 def prebuild_tests(udid):
     """Build the test target once, before any server exists, so device test
     runs do not pay for a cold build while a server waits."""
+    # SwiftTerm 的編譯外掛只產生版本資訊與 terminfo 表，版本已釘死，所以略過 Xcode 的互動式外掛信任確認。
     cmd = [
         sys.executable, str(SUPPORT / "with-timeout.py"),
         str(TEST_TIMEOUT_SECONDS),
-        "xcodebuild", "build-for-testing",
+        "xcodebuild", "build-for-testing", "-skipPackagePluginValidation",
         "-project", str(XCODEPROJ),
         "-scheme", "Steward",
         "-destination", f"platform=iOS Simulator,id={udid}",
         "-parallel-testing-enabled", "NO",
         "-only-testing:StewardTests/MoshP0Tests",
+        "-only-testing:StewardTests/MoshUTF8Tests",
     ]
     result = subprocess.run(cmd)
     if result.returncode != 0:
@@ -306,23 +314,28 @@ def pick_first(devices):
     return best[order[0]]
 
 
-def run_xcodebuild_test(family, udid, port, key):
+def run_xcodebuild_test(family, udid, port, key, utf8_port, utf8_key, utf8_c_port, utf8_c_key):
     results_dir = WORK / "test-results"
     results_dir.mkdir(parents=True, exist_ok=True)
     bundle = results_dir / f"{family}-{uuid.uuid4()}.xcresult"
 
     xcodebuild_cmd = [
-        "xcodebuild", "test",
+        "xcodebuild", "test", "-skipPackagePluginValidation",
         "-project", str(XCODEPROJ),
         "-scheme", "Steward",
         "-destination", f"platform=iOS Simulator,id={udid}",
         "-parallel-testing-enabled", "NO",
         "-only-testing:StewardTests/MoshP0Tests",
+        "-only-testing:StewardTests/MoshUTF8Tests",
         "-resultBundlePath", str(bundle),
     ]
     env = dict(os.environ)
     env["TEST_RUNNER_MOSH_PORT"] = port
     env["TEST_RUNNER_MOSH_KEY"] = key
+    env["TEST_RUNNER_MOSH_UTF8_PORT"] = utf8_port
+    env["TEST_RUNNER_MOSH_UTF8_KEY"] = utf8_key
+    env["TEST_RUNNER_MOSH_UTF8_C_PORT"] = utf8_c_port
+    env["TEST_RUNNER_MOSH_UTF8_C_KEY"] = utf8_c_key
     wrapper = [
         sys.executable, str(SUPPORT / "with-timeout.py"),
         str(TEST_TIMEOUT_SECONDS),
@@ -337,6 +350,10 @@ def run_xcodebuild_test(family, udid, port, key):
     )
     passed = False
     skipped = False
+    utf8_passed = False
+    utf8_skipped = False
+    utf8_c_passed = False
+    utf8_c_skipped = False
     try:
         for line in proc.stdout:
             match = CASE_RE.search(line)
@@ -345,14 +362,26 @@ def run_xcodebuild_test(family, udid, port, key):
                     passed = True
                 else:
                     skipped = True
-            safe = line.rstrip("\n").replace(key, "[REDACTED]")
+            utf8_match = UTF8_CASE_RE.search(line)
+            if utf8_match:
+                if utf8_match.group(1) == "passed":
+                    utf8_passed = True
+                else:
+                    utf8_skipped = True
+            utf8_c_match = UTF8_C_CASE_RE.search(line)
+            if utf8_c_match:
+                if utf8_c_match.group(1) == "passed":
+                    utf8_c_passed = True
+                else:
+                    utf8_c_skipped = True
+            safe = line.rstrip("\n").replace(key, "[REDACTED]").replace(utf8_key, "[REDACTED]").replace(utf8_c_key, "[REDACTED]")
             print(safe, flush=True)
         returncode = proc.wait()
     finally:
         # A signal (SystemExit) while reading stdout must not leave the
         # xcodebuild wrapper running unattended.
         terminate_wrapper(proc)
-    return proc, returncode, passed, skipped
+    return proc, returncode, passed, skipped, utf8_passed, utf8_skipped, utf8_c_passed, utf8_c_skipped
 
 
 def terminate_wrapper(proc):
@@ -405,6 +434,10 @@ def run_device(family, label, device, baseline_pids, owned_pids):
     identity = None
     cleanup_failed = False
     booted = False
+    utf8_pid = None
+    utf8_identity = None
+    utf8_c_pid = None
+    utf8_c_identity = None
     try:
         try:
             # The device is Shutdown when selected; boot it before the
@@ -436,12 +469,40 @@ def run_device(family, label, device, baseline_pids, owned_pids):
             flush=True,
         )
 
+        try:
+            utf8_pid, utf8_port, utf8_key = start_mosh_server(baseline_pids | owned_pids)
+        except P0Error as error:
+            if error.owned_pid is not None:
+                utf8_pid = error.owned_pid
+                utf8_identity = error.owned_identity
+                owned_pids.add(utf8_pid)
+            raise
+        owned_pids.add(utf8_pid)
+        utf8_identity = ps_identity(utf8_pid)
+        if utf8_identity is None:
+            fail(f"owned UTF-8 mosh-server pid {utf8_pid} is not running after startup")
+        print(f"{label} UTF-8 mosh-server started: pid {utf8_pid} bound to 127.0.0.1:{utf8_port}", flush=True)
+
+        try:
+            utf8_c_pid, utf8_c_port, utf8_c_key = start_mosh_server(baseline_pids | owned_pids)
+        except P0Error as error:
+            if error.owned_pid is not None:
+                utf8_c_pid = error.owned_pid
+                utf8_c_identity = error.owned_identity
+                owned_pids.add(utf8_c_pid)
+            raise
+        owned_pids.add(utf8_c_pid)
+        utf8_c_identity = ps_identity(utf8_c_pid)
+        if utf8_c_identity is None:
+            fail(f"owned C-locale mosh-server pid {utf8_c_pid} is not running after startup")
+        print(f"{label} C-locale mosh-server started: pid {utf8_c_pid} bound to 127.0.0.1:{utf8_c_port}", flush=True)
+
         print(
             f"{label} starting xcodebuild test at {utc_now()}",
             flush=True,
         )
-        proc, returncode, passed, skipped = run_xcodebuild_test(
-            family, udid, port, key
+        proc, returncode, passed, skipped, utf8_passed, utf8_skipped, utf8_c_passed, utf8_c_skipped = run_xcodebuild_test(
+            family, udid, port, key, utf8_port, utf8_key, utf8_c_port, utf8_c_key
         )
         if returncode == 124:
             print(
@@ -459,8 +520,22 @@ def run_device(family, label, device, baseline_pids, owned_pids):
                 "produce a passing Test Case line"
             )
         print(f"PASS: {label} MoshP0Tests on {name} (not skipped)", flush=True)
+        if utf8_skipped or not utf8_passed:
+            fail(f"{label} MoshUTF8Tests.testRoundTripUTF8ScreenAndColumns did not produce a passing Test Case line")
+        print(f"PASS: {label} MoshUTF8Tests on {name} (not skipped)", flush=True)
+        if utf8_c_skipped or not utf8_c_passed:
+            fail(f"{label} MoshUTF8Tests.testRoundTripUTF8ScreenAndColumnsInCLocale did not produce a passing Test Case line")
+        print(f"PASS: {label} MoshUTF8Tests in C locale on {name} (not skipped)", flush=True)
     finally:
         terminate_wrapper(proc)
+        if utf8_c_pid is not None:
+            if not cleanup_server(utf8_c_pid, utf8_c_identity, baseline_pids):
+                print(f"ERROR: owned C-locale mosh-server pid {utf8_c_pid} is still running", flush=True)
+                cleanup_failed = True
+        if utf8_pid is not None:
+            if not cleanup_server(utf8_pid, utf8_identity, baseline_pids):
+                print(f"ERROR: owned UTF-8 mosh-server pid {utf8_pid} is still running", flush=True)
+                cleanup_failed = True
         if pid is not None:
             if not cleanup_server(pid, identity, baseline_pids):
                 print(

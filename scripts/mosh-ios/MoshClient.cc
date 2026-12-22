@@ -4,9 +4,11 @@
 
 #include <atomic>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <locale.h>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <sys/socket.h>
 #include <thread>
@@ -18,13 +20,24 @@ bool valid_size(int cols, int rows) {
     return cols > 0 && cols <= 500 && rows > 0 && rows <= 500;
 }
 
-class UTF8Locale {
-    locale_t value;
-    locale_t previous;
+class TestCLocale {
+    locale_t value = nullptr;
+    locale_t previous = nullptr;
 public:
-    UTF8Locale() : value(newlocale(LC_CTYPE_MASK, "en_US.UTF-8", nullptr)),
-                   previous(value ? uselocale(value) : nullptr) {}
-    ~UTF8Locale() {
+    TestCLocale() {
+        // The test switch selects C for this thread without changing the App locale.
+        const char *enabled = std::getenv("STEWARD_MOSH_TEST_C_LOCALE");
+        if (!enabled || std::strcmp(enabled, "1") != 0) return;
+        value = newlocale(LC_CTYPE_MASK, "C", nullptr);
+        if (!value) throw std::runtime_error("Unable to create test C locale");
+        previous = uselocale(value);
+        if (!previous) {
+            freelocale(value);
+            value = nullptr;
+            throw std::runtime_error("Unable to select test C locale");
+        }
+    }
+    ~TestCLocale() {
         if (value) {
             uselocale(previous);
             freelocale(value);
@@ -76,8 +89,8 @@ struct Client {
     }
 
     void run() {
-        UTF8Locale locale;
         try {
+            TestCLocale locale;
             STMClient session(host.c_str(), port.c_str(), key.c_str(),
                               input[1], output[1], control[1], cols, rows, stopping);
             session.on_connected = [this] {
