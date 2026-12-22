@@ -93,7 +93,10 @@ async function launch(t, { password = true, requireLocalToken = true, env: overr
 		try { await within(f.exited, 4500); } catch { f.child.kill("SIGKILL"); await within(f.exited, 2000); }
 	};
 	f.restart = async () => { await f.stop(); await f.start(); };
-	t.after(() => f.stop());
+	t.after(async () => {
+		try { await f.stop(); }
+		finally { if (!t.passed) t.diagnostic(f.output); }
+	});
 	await f.start();
 	f.token = readFileSync(join(data, "local-token"), "utf8").trim();
 	return f;
@@ -684,7 +687,8 @@ test("首次設定可用本機權杖、不需要 Origin;改密碼清掉既有 se
 });
 
 test("來源錯五次鎖定、重啟保留、第二次加倍,24 小時無失敗才歸零", { timeout: 25000 }, async (t) => {
-	const f = await launch(t, { env: { STEWARD_LOCK_MS: "1500" } });
+	const LOCK_MS = 60000;
+	const f = await launch(t, { env: { STEWARD_LOCK_MS: "60000" } });
 	const file = join(f.data, "auth-fails.json");
 	const failFive = async () => {
 		for (let n = 0; n < 5; n++) assert.equal((await f.post("/api/auth/login", { password: "wrong" }, { origin: f.base })).status, 401);
@@ -692,20 +696,24 @@ test("來源錯五次鎖定、重啟保留、第二次加倍,24 小時無失敗�
 		return JSON.parse(readFileSync(file, "utf8")).sources.local;
 	};
 	const first = await failFive();
-	assert.equal(first.until - first.lastFailureAt, 1500);
+	assert.equal(first.until - first.lastFailureAt, LOCK_MS);
 	if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
 	await f.restart();
 	assert.equal((await f.post("/api/auth/login", { password: PASSWORD }, { origin: f.base })).status, 403);
-	await sleep(Math.max(0, first.until - Date.now()) + 50);
+	await f.stop();
+	const expired = JSON.parse(readFileSync(file, "utf8"));
+	expired.sources.local.until = Date.now() - 1;
+	writeFileSync(file, JSON.stringify(expired));
+	await f.start();
 	const second = await failFive();
-	assert.equal(second.until - second.lastFailureAt, 3000);
+	assert.equal(second.until - second.lastFailureAt, 2 * LOCK_MS);
 	await f.stop();
 	const state = JSON.parse(readFileSync(file, "utf8"));
 	state.sources.local.lastFailureAt = Date.now() - 25 * 3600_000;
 	writeFileSync(file, JSON.stringify(state));
 	await f.start();
 	const reset = await failFive();
-	assert.equal(reset.until - reset.lastFailureAt, 1500);
+	assert.equal(reset.until - reset.lastFailureAt, LOCK_MS);
 });
 
 test("所有來源合計錯二十次會全域暫停登入與解鎖,重啟不歸零", { timeout: 25000 }, async (t) => {
@@ -786,7 +794,7 @@ test("ttyd 轉接在解鎖時可用;WebDAV 不受 Origin、Host 與解鎖閘門�
 	await f.browserPost("/api/auth/lock");
 	assert.equal(await raw(f, `/dav/${token}/example.docx`, { host: "office.example" }), 200);
 	const write = await f.request(`/dav/${token}/example.docx`, { method: "PUT", body: "updated Office fixture" });
-	assert.equal(write.status, 204);
+	assert.equal(write.status, 204, await write.text());
 	await locked(await f.browser("/terminal/"));
 });
 
@@ -879,7 +887,7 @@ test("passkey:沒登入時驗證成功會發新 session(立即解鎖);RSA 金鑰
 });
 
 test("passkey:簽章被改、憑證不存在都拒絕,並計入來源失敗次數(與密碼共用)", { timeout: 25000 }, async (t) => {
-	const f = await launch(t, { env: { STEWARD_LOCK_MS: "1000" } });
+	const f = await launch(t, { env: { STEWARD_LOCK_MS: "60000" } });
 	await f.login();
 	const auth = fakeAuthenticator();
 	assert.equal((await registerPasskey(f, auth)).status, 200);

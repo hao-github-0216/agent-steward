@@ -1384,6 +1384,7 @@
 	"檔名不合法": "Invalid file name",
 	"已經有同名的資料夾": "A folder with this name already exists",
 	"上傳中斷": "Upload interrupted",
+	"檔案正被其他程式開著,請關閉後再試": "The file is open in another program. Close it and try again.",
 	"不是資料夾": "Not a folder",
 	"這是資料夾": "This is a folder",
 	"只支援圖片、PDF、Notebook 與 Office 預覽": "Only images, PDFs, Notebooks, and Office files can be previewed",

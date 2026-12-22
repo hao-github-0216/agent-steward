@@ -3,6 +3,7 @@
 import { tr } from "./i18n.ts";
 import { documentText } from "./doc-text.ts";
 import { backupVersion } from "./office-dav.ts";
+import { FileBusyError, replaceFile } from "./fs-replace.ts";
 import { listInkStamps, loadInkFont, outlineLegacyText, vectorizeInkStamps, type InkVectorItem } from "./pdf-ink.ts";
 import { execFile } from "node:child_process";
 import { trash as osTrash } from "./platform.ts";
@@ -455,9 +456,10 @@ export async function uploadFile(p: Project, rel: string, body: Readable, overwr
 			body.pipe(out);
 		});
 		if (exists) await trash(abs);
-		renameSync(tmp, abs);
+		await replaceFile(tmp, abs);
 	} catch (e) {
 		try { unlinkSync(tmp); } catch {}
+		if (e instanceof FileBusyError) throw new CodeError(409, tr("檔案正被其他程式開著,請關閉後再試"));
 		throw e;
 	}
 	return { rel: relOf(p, abs), size, replaced: exists };
@@ -498,9 +500,10 @@ export async function writePdf(p: Project, rel: string, body: Readable, baseHash
 			if (readSync(fd, header, 0, 5, 0) !== 5 || !header.equals(Buffer.from("%PDF-"))) throw new CodeError(400, tr("不是 PDF 檔"));
 		} finally { closeSync(fd); }
 		backupVersion(p, rel, abs);
-		renameSync(tmp, abs);
+		await replaceFile(tmp, abs);
 	} catch (e) {
 		try { unlinkSync(tmp); } catch {}
+		if (e instanceof FileBusyError) throw new CodeError(409, tr("檔案正被其他程式開著,請關閉後再試"));
 		throw e;
 	} finally {
 		body.off("data", count);
@@ -547,9 +550,10 @@ export async function vectorizePdfInk(p: Project, rel: string, baseHash: string,
 	try {
 		writeFileSync(tmp, outlined.bytes);
 		backupVersion(p, rel, abs);
-		renameSync(tmp, abs);
+		await replaceFile(tmp, abs);
 	} catch (e) {
 		try { unlinkSync(tmp); } catch {}
+		if (e instanceof FileBusyError) throw new CodeError(409, tr("檔案正被其他程式開著,請關閉後再試"));
 		throw e;
 	}
 	return { hash: officeStamp(statSync(abs)), replaced: result.replaced, text: outlined.replaced };

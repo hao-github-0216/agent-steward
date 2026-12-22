@@ -4,7 +4,9 @@
 // 每次存檔前把舊版本留在 ~/.agent-steward/office-history(每個檔案最近 20 版、最多 30 天)。
 import { tr } from "./i18n.ts";
 import { randomBytes, createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, createReadStream } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, createReadStream } from "node:fs";
+import { pipeline } from "node:stream";
+import { FileBusyError, replaceFile } from "./fs-replace.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, extname, join } from "node:path";
 import { CodeError, inProject, OFFICE } from "./code.ts";
@@ -148,7 +150,7 @@ export async function handleDav(req: IncomingMessage, res: ServerResponse, store
 		if (!existsSync(abs)) { reply(404); return true; }
 		const st = statSync(abs);
 		res.writeHead(200, { "content-type": mime, "content-length": String(st.size), "last-modified": st.mtime.toUTCString(), etag: `"${st.size}-${st.mtime.getTime()}"`, "cache-control": "no-store", ...DAV });
-		if (method === "HEAD") res.end(); else createReadStream(abs).pipe(res);
+		if (method === "HEAD") res.end(); else pipeline(createReadStream(abs), res, (error) => { if (error) console.error("[dav] GET", error); });
 		return true;
 	}
 	if (method === "PUT") {
@@ -161,8 +163,15 @@ export async function handleDav(req: IncomingMessage, res: ServerResponse, store
 		const existed = existsSync(abs);
 		backupVersion(p, link.rel, abs);
 		const tmp = `${abs}.steward-tmp`;
-		writeFileSync(tmp, buf);
-		renameSync(tmp, abs);
+		try {
+			writeFileSync(tmp, buf);
+			await replaceFile(tmp, abs);
+		} catch (error) {
+			try { unlinkSync(tmp); } catch {}
+			if (!(error instanceof FileBusyError)) throw error;
+			reply(423, { "content-type": "text/plain; charset=utf-8", ...DAV }, tr("檔案正被其他程式開著,請關閉後再試"));
+			return true;
+		}
 		extend();
 		if (liveLock) liveLock.until = Math.max(liveLock.until, Date.now() + 600_000);
 		reply(existed ? 204 : 201, DAV);
