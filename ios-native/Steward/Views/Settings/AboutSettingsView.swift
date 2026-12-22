@@ -13,6 +13,10 @@ struct AboutSettingsView: View {
     var body: some View {
         SettingsForm(String(localized: "關於", bundle: AppLanguage.bundle)) {
             Section {
+                NavigationLink("授權") { LicensesView() }
+                    .accessibilityIdentifier("settings-licenses")
+            }
+            Section {
                 LabeledContent("目前版本") {
                     Text(store.update?.current ?? "")
                         .textSelection(.enabled)

@@ -28,12 +28,15 @@ targets:
     platform: iOS
     sources:
       - path: Steward
-        excludes: [PrivacyInfo.xcprivacy, "**/*.lproj", Localizable.xcstrings, InfoPlist.xcstrings]
+        excludes: [PrivacyInfo.xcprivacy, "**/*.lproj", Localizable.xcstrings, InfoPlist.xcstrings, Licenses]
       - path: Steward/Localizable.xcstrings
         buildPhase: resources
       - path: Steward/InfoPlist.xcstrings
         buildPhase: resources
       - path: Steward/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: Steward/Licenses
+        type: folder
         buildPhase: resources
       - path: Shared/WatchProtocol.swift
     dependencies:

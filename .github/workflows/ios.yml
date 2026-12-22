@@ -67,6 +67,17 @@ jobs:
           xcodebuild -version
       - name: Install XcodeGen
         run: brew install xcodegen
+      - name: Cache mosh xcframework and downloads
+        id: mosh-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios-native/.mosh-build/downloads
+            ios-native/Vendor/Mosh.xcframework
+          key: ${{ runner.os }}-mosh-${{ hashFiles('scripts/build-mosh-ios.sh', 'scripts/mosh-ios/**') }}
+      - name: Build mosh xcframework
+        if: steps.mosh-cache.outputs.cache-hit != 'true'
+        run: sh scripts/build-mosh-ios.sh
       - name: Generate the Xcode project
         working-directory: ios-native
         run: xcodegen generate
@@ -102,7 +113,8 @@ jobs:
         working-directory: ios-native
         run: |
           set -euo pipefail
-          xcodebuild test -project Steward.xcodeproj -scheme Steward \
+          # SwiftTerm 的編譯外掛只產生版本資訊，版本已釘死，所以略過 Xcode 的互動式外掛信任確認。
+          xcodebuild test -skipPackagePluginValidation -project Steward.xcodeproj -scheme Steward \
             -only-testing:StewardTests \
             -destination "$SIMULATOR_DESTINATION" \
             CODE_SIGNING_ALLOWED=NO
@@ -137,7 +149,7 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           set -euo pipefail
-          xcodebuild archive -project Steward.xcodeproj -scheme Steward \
+          xcodebuild archive -skipPackagePluginValidation -project Steward.xcodeproj -scheme Steward \
             -configuration Release -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Steward.xcarchive" \
             -allowProvisioningUpdates \

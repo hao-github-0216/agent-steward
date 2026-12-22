@@ -1,8 +1,8 @@
 # Third-party notices
 
-agent-steward itself is released under the [MIT License](LICENSE). The installer also downloads the components below. Each one keeps its own license. Every download uses a pinned version, and the installer checks it against a pinned SHA-256 before using it. The versions and checksums are listed in [`components.json`](components.json).
+agent-steward itself is released under the GNU General Public License, version 3 or any later version (GPL-3.0-or-later). See [LICENSE](LICENSE) for the full license and [COPYRIGHT](COPYRIGHT) for the copyright notice. The installer also downloads the components below. Each one keeps its own license. Every download uses a pinned version, and the installer checks it against a pinned SHA-256 before using it. The versions and checksums are listed in [`components.json`](components.json).
 
-中文說明：專案管家本身是 MIT 授權。安裝程式另外會下載下列元件，各自沿用原本的授權；每個下載都固定版本，並在使用前比對 SHA-256。版本與檢查碼記在 `components.json`。
+中文說明：專案管家本身依 GNU 通用公眾授權條款第 3 版或之後的版本（GPL-3.0-or-later）授權。授權全文見 [LICENSE](LICENSE)，著作權聲明見 [COPYRIGHT](COPYRIGHT)。安裝程式另外會下載下列元件，各自沿用原本的授權；每個下載都固定版本，並在使用前比對 SHA-256。版本與檢查碼記在 `components.json`。
 
 ## Components the installer downloads
 
@@ -31,12 +31,29 @@ The desktop App does not download these components at install time. They ship in
 | herdr, modified build | steward-v0.9.5-1 | Apache-2.0 |
 | ttyd | 1.7.7 (on macOS, built from source by this project's `build-ttyd-macos` workflow) | MIT |
 | Libraries linked into the macOS ttyd: json-c, libuv, mbedtls, libwebsockets | see `licenses/ttyd/LICENSES` in the App | MIT (json-c, libuv, libwebsockets); Apache-2.0 (mbedtls) |
-| agent-steward and its npm dependencies | as locked in `package-lock.json` | MIT for agent-steward; see each package |
+| agent-steward and its npm dependencies | as locked in `package-lock.json` | GPL-3.0-or-later for agent-steward; see each package |
 | Rust crates compiled into the App, including Tauri | as locked in `desktop/src-tauri/Cargo.lock` | listed per crate in `licenses/rust/README.md` in the App |
 
 The full license texts are in the App's `licenses` folder. On macOS it is `Agent Steward.app/Contents/Resources/licenses/`. On Windows it is the `licenses` folder inside the install folder. The App's menu item "About and third-party licenses" opens this file from that folder. The Rust crate list is generated at build time from `cargo metadata`. It copies each crate's own license files. When a crate ships no license file, the list shows the license declared in its metadata.
 
 中文說明：桌面 App 不會在安裝時下載東西，上表的元件直接包在 App 裡；打包時每個下載都比對 `components.json` 裡固定的 SHA-256。各元件的授權全文放在 App 的 `licenses` 資料夾：Mac 在 `Agent Steward.app/Contents/Resources/licenses/`，Windows 在安裝資料夾的 `licenses` 底下，App 選單的「關於與第三方授權」會打開資料夾裡的這份說明。編進 App 的 Rust 套件清單在建置時從 `cargo metadata` 產生，並附上各套件自己的授權檔；套件本身沒附授權檔時，清單會列出它在 metadata 裡標示的授權。
+
+## Components in the iOS App
+
+The iOS App bundles the following components. Their full license texts are available in Settings → About → Licenses, together with the GNU GPLv3 text for agent-steward and a link to this repository.
+
+| Component | Version | License | Source |
+|---|---|---|---|
+| mosh | 1.4.0 | GPL-3.0-or-later ([full text](ios-native/Steward/Licenses/GPL-3.0.txt)), with the upstream [COPYING.iOS statement](ios-native/Steward/Licenses/mosh-COPYING.iOS.txt) about App Store distribution | [mobile-shell/mosh](https://github.com/mobile-shell/mosh/tree/mosh-1.4.0) |
+| protobuf-lite | 21.12 | BSD-3-Clause ([full text](ios-native/Steward/Licenses/protobuf-BSD-3-Clause.txt)) | [protocolbuffers/protobuf](https://github.com/protocolbuffers/protobuf/tree/v21.12) |
+| SwiftTerm | 1.99.6 | MIT ([full text](ios-native/Steward/Licenses/SwiftTerm-LICENSE.txt)) | [migueldeicaza/SwiftTerm](https://github.com/migueldeicaza/SwiftTerm/tree/v1.99.6) |
+| SwiftMath | 1.7.3 | MIT ([full text](ios-native/Steward/Licenses/SwiftMath-LICENSE.txt)) | [mgriebling/SwiftMath](https://github.com/mgriebling/SwiftMath/tree/1.7.3) |
+
+The corresponding source for the iOS App is in this repository. For mosh and protobuf, [`scripts/build-mosh-ios.sh`](scripts/build-mosh-ios.sh) downloads the pinned upstream source archives and verifies their checksums. The iOS build files and source changes are in [`scripts/mosh-ios/`](scripts/mosh-ios/), including [`0001-ios-library.patch`](scripts/mosh-ios/0001-ios-library.patch). These files provide the upstream source locations, the modifications to mosh, and the instructions needed to rebuild the bundled library as part of the GPL corresponding source. SwiftTerm and SwiftMath are pinned in [`ios-native/project.yml`](ios-native/project.yml).
+
+The mosh copyright holders state in `COPYING.iOS` that they will not pursue a license violation caused solely by a conflict between GPLv3 and Apple's App Store terms, provided that distribution complies with the GPL in all other respects, including providing source code and the license text.
+
+中文說明：iOS App 內含上表的元件。設定 → 關於 → 授權可查看各元件的授權全文、專案管家的 GPLv3 全文與原始碼連結。為了依 GPL 提供對應原始碼，本專案保留了固定版本的上游原始碼下載網址、檢查碼、建置腳本及所有 iOS 修改：`scripts/build-mosh-ios.sh` 下載並驗證 mosh 與 protobuf 原始碼，`scripts/mosh-ios/` 包含建置所需的檔案與 `0001-ios-library.patch`。mosh 的 `COPYING.iOS` 聲明只涵蓋 App Store 條款與 GPLv3 的衝突，其他 GPL 要求仍須遵守。
 
 ## About the modified herdr build
 

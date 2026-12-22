@@ -124,6 +124,14 @@ mosh 走 UDP 60000–61000(mosh 預設範圍,mosh-server 會自己挑沒人用�
 
 P0 先做。編不起來或效果不如預期,就停下來重新評估,不繼續 P1–P3。
 
+### P3 授權與發布
+
+- [x] 設定 → 關於 → 授權提供 GPLv3 全文、原始碼網址、無擔保說明，以及 mosh、protobuf、SwiftTerm、SwiftMath 的授權全文。
+- [x] 授權文字與 mosh 的 `COPYING.iOS` 原文隨 App 打包，介面支援繁體中文與英文。
+- [x] 第三方聲明與 App Store 說明改為 GPL-3.0-or-later，並說明 mosh 連線與自動退回網頁終端機。
+- [x] iOS CI 在產生 Xcode 專案前快取並建置 `Mosh.xcframework`；本機 TestFlight 腳本在輸出缺少或比建置原始碼舊時重建。
+- [ ] 簽章 archive、ipa 匯出及刪除 xcframework 後的自動重建驗證，留給 Claude commit 後執行。本輪不上傳 TestFlight。
+
 ## 已經決定的事
 
 - 保留自動退回,等待 5 秒;設定裡另外提供「只用 mosh」。(2026-12-21)

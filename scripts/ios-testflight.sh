@@ -54,10 +54,25 @@ else
 	echo "沒有設定 API 金鑰，用 Xcode 帳號登入簽章、上傳"
 fi
 
+MOSH_FRAMEWORK="$ROOT/ios-native/Vendor/Mosh.xcframework"
+MOSH_NEEDS_BUILD=0
+[ -d "$MOSH_FRAMEWORK" ] || MOSH_NEEDS_BUILD=1
+for source in "$ROOT/scripts/build-mosh-ios.sh" "$ROOT"/scripts/mosh-ios/*; do
+	if [ "$source" -nt "$MOSH_FRAMEWORK" ]; then
+		MOSH_NEEDS_BUILD=1
+		break
+	fi
+done
+if [ "$MOSH_NEEDS_BUILD" = 1 ]; then
+	echo "建置 mosh xcframework…"
+	sh "$ROOT/scripts/build-mosh-ios.sh"
+fi
+
 cd "$ROOT/ios-native"
 xcodegen generate --quiet
 echo "archive(build ${BUILD},commit $(git -C "$ROOT" rev-parse --short HEAD))…"
-xcodebuild archive -project Steward.xcodeproj -scheme Steward -configuration Release \
+# SwiftTerm 的編譯外掛只產生版本資訊，版本已釘死，所以略過 Xcode 的互動式外掛信任確認。
+xcodebuild archive -skipPackagePluginValidation -project Steward.xcodeproj -scheme Steward -configuration Release \
 	-destination 'generic/platform=iOS' -archivePath "$WORK/Steward.xcarchive" \
 	-derivedDataPath "$WORK/dd" -allowProvisioningUpdates $AUTH \
 	CURRENT_PROJECT_VERSION="$BUILD" -quiet

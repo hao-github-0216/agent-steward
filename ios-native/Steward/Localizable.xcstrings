@@ -1,6 +1,210 @@
 {
   "sourceLanguage": "zh-Hant",
   "strings": {
+    "授權": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Licenses"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授權"
+          }
+        }
+      }
+    },
+    "專案管家是自由軟體，依 GNU 通用公眾授權條款第 3 版或之後的版本授權。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent Steward is free software, licensed under the GNU General Public License, version 3 or any later version."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "專案管家是自由軟體，依 GNU 通用公眾授權條款第 3 版或之後的版本授權。"
+          }
+        }
+      }
+    },
+    "原始碼（GitHub）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source code (GitHub)"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原始碼（GitHub）"
+          }
+        }
+      }
+    },
+    "本軟體不提供任何擔保。詳情請參閱授權全文。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This software comes with no warranty. See the full license for details."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本軟體不提供任何擔保。詳情請參閱授權全文。"
+          }
+        }
+      }
+    },
+    "App 內含的元件": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Components in this app"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App 內含的元件"
+          }
+        }
+      }
+    },
+    "mosh 1.4.0": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh 1.4.0"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh 1.4.0"
+          }
+        }
+      }
+    },
+    "GPL-3.0-or-later（含 COPYING.iOS 聲明）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GPL-3.0-or-later (with the COPYING.iOS statement)"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GPL-3.0-or-later（含 COPYING.iOS 聲明）"
+          }
+        }
+      }
+    },
+    "COPYING.iOS（App Store 聲明）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "COPYING.iOS (App Store statement)"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "COPYING.iOS（App Store 聲明）"
+          }
+        }
+      }
+    },
+    "protobuf 21.12": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "protobuf 21.12"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "protobuf 21.12"
+          }
+        }
+      }
+    },
+    "SwiftTerm 1.99.6": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SwiftTerm 1.99.6"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SwiftTerm 1.99.6"
+          }
+        }
+      }
+    },
+    "SwiftMath 1.7.3": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SwiftMath 1.7.3"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SwiftMath 1.7.3"
+          }
+        }
+      }
+    },
+    "無法讀取授權檔案。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to read the license file."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取授權檔案。"
+          }
+        }
+      }
+    },
     "這個平台不支援 mosh": {
       "extractionState": "manual",
       "localizations": {

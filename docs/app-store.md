@@ -44,6 +44,7 @@
 • 看 Git 狀態、差異和歷史，寫 commit
 
 終端機
+• 可用 mosh 連線，在原生終端機操作；連不上時會自動改用網頁終端機
 • 在手機上看電腦裡的終端機和每個 agent 的窗格，下方有方向鍵、Ctrl、Esc 等按鍵列
 • 點終端機只會點選，不會跳出鍵盤，要打字時再按 ⌨；按住再拖曳可以選取並複製文字
 • 一個按鈕就能關閉分頁，關之前會先請你確認
@@ -61,6 +62,8 @@ Apple Watch
 • 這個 App 要連到你自己電腦上的專案管家（開源、免費），請先照 github.com/hao-github-0216/agent-steward 的說明安裝
 • 建議用 Tailscale 讓手機連到電腦
 • 沒有電腦也可以按「先看示範」，用範例資料看看各個畫面
+
+專案管家是自由軟體，依 GNU GPL 第 3 版或之後的版本授權。原始碼：https://github.com/hao-github-0216/agent-steward
 
 不收集任何個人資料，沒有廣告和追蹤。
 
@@ -91,6 +94,7 @@ Code
 • See Git status, diffs, and history, and write commits
 
 Terminal
+• Connect with mosh in a native terminal; if it cannot connect, the app automatically falls back to the web terminal
 • See your computer's terminal and each agent's pane, with a key bar for arrows, Ctrl, Esc, and more
 • Tapping the terminal selects without popping up the keyboard; tap ⌨ when you want to type. Touch and hold, then drag to select and copy text
 • Close a tab with one button, after a confirmation
@@ -109,6 +113,8 @@ Requirements
 • Tailscale is recommended for connecting your phone to your computer
 • No computer yet? Tap "Try the demo" to see every screen with sample data
 
+Agent Steward is free software, licensed under GNU GPL version 3 or any later version. Source code: https://github.com/hao-github-0216/agent-steward
+
 No personal data is collected. No ads, no tracking.
 
 **Keywords** (100 characters max): AI,agent,kanban,coding,Git,developer,Claude,Codex,Tailscale,notifications,terminal,watch,KaTeX,math
@@ -119,7 +125,7 @@ This app is the mobile client for Agent Steward, an open-source tool that users 
 
 To review the app without installing anything, tap "先看示範" (Try the demo) on the first screen. Demo mode runs entirely offline with built-in sample data and covers the board, card details, the steward chat, the code browser, and Git. Screens that exist only in the desktop web version (the terminal) show an explanation in demo mode.
 
-The floating cat button opens the steward chat on every screen: a movable, resizable floating window on iPad and a height-adjustable panel on iPhone. Math in chat answers is typeset on device; expressions the native renderer cannot handle are rendered with KaTeX, loaded from cdn.jsdelivr.net, and shown as plain text until it loads. The terminal (outside demo mode) is the steward's own web terminal: tapping it does not open the keyboard, touch-and-hold then drag copies text, and closing a tab asks for confirmation first.
+The floating cat button opens the steward chat on every screen: a movable, resizable floating window on iPad and a height-adjustable panel on iPhone. Math in chat answers is typeset on device; expressions the native renderer cannot handle are rendered with KaTeX, loaded from cdn.jsdelivr.net, and shown as plain text until it loads. The terminal (outside demo mode) uses a native mosh client and automatically falls back to the steward's own web terminal if mosh cannot connect: tapping it does not open the keyboard, touch-and-hold then drag copies text, and closing a tab asks for confirmation first.
 
 Apple Watch: the watch app needs the paired iPhone and has no connection of its own. With the iPhone in demo mode, the watch shows the same sample data, so you can review the project list, progress, cards, approval buttons, and suggested questions without a steward.
 
