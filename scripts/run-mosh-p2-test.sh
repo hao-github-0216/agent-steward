@@ -267,6 +267,15 @@ try:
             container = Path(run(['xcrun', 'simctl', 'get_app_container', device, BUNDLE, 'data']))
             screenshot = OUT / ('p2-' + family + '.png')
             shutil.copyfile(container / 'Documents/mosh-p2.png', screenshot)
+            paste_keyboard = xcode('test-without-building', device, OUT / ('paste-keyboard-' + family + '.log'),
+                                   ['-only-testing:StewardUITests/MoshPasteKeyboardTests'], environment, [p0_key, server.password])
+            for case in ['testPasteReachesNativeMoshTerminal', 'testKeyboardButtonTogglesWithoutTerminalTap', 'testPasteReachesWebTerminalBridge']:
+                if not re.search(r'Test Case .*MoshPasteKeyboardTests.*' + case + r'.*passed', paste_keyboard):
+                    raise RuntimeError(f'{family} paste/keyboard case did not pass: {case}')
+            for line in paste_keyboard.splitlines():
+                if 'Test Case ' in line and 'MoshPasteKeyboardTests' in line:
+                    print(line, flush=True)
+            print(f'PASS: {family} native mosh paste, one-tap keyboard toggle, and web paste bridge (not skipped)', flush=True)
             longpress = xcode('test-without-building', device, OUT / ('longpress-' + family + '.log'),
                               ['-only-testing:StewardUITests/MoshLongPressSelectTests'], environment, [p0_key, server.password])
             for case in ['testLongPressDragShowsSelectionAndCopies', 'testDirectDragStillSendsWheelWithoutSelection']:

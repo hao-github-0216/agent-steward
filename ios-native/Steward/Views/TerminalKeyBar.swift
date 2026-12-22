@@ -74,6 +74,7 @@ struct TerminalKeyBar: View {
 
     private var pasteButton: some View {
         PasteButton(supportedContentTypes: [.plainText, .image]) { providers in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             Task { await paste(providers) }
         }
         .labelStyle(.titleOnly)
@@ -82,7 +83,6 @@ struct TerminalKeyBar: View {
         .foregroundStyle(KeyColors.text)
         .controlSize(.small)
         .frame(height: 34)
-        .simultaneousGesture(TapGesture().onEnded { UIImpactFeedbackGenerator(style: .light).impactOccurred() })
         .accessibilityLabel("貼上剪貼簿")
         .accessibilityIdentifier("termkey-paste") // i18n-ok: 測試識別碼
     }

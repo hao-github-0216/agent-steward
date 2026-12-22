@@ -65,8 +65,7 @@ final class MoshP2IntegrationTests: XCTestCase {
         controller.font(-1)
         try await until("The font must return to the shared default", timeout: 2) { Int(surface.font.pointSize) == 15 }
         controller.keyboard()
-        XCTAssertFalse(surface.isFirstResponder, "The keyboard button must only arm the next terminal tap")
-        XCTAssertTrue(surface.becomeFirstResponder())
+        XCTAssertTrue(surface.isFirstResponder, "The keyboard button must immediately focus the terminal without another tap")
         XCTAssertTrue(controller.isTyping)
         controller.keyboard()
         XCTAssertFalse(surface.isFirstResponder)

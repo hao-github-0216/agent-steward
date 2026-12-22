@@ -293,7 +293,7 @@ final class MoshTerminalController: TerminalTarget, CustomStringConvertible, Cus
         if surface.isFirstResponder { surface.keyboardArmedUntil = 0; surface.resignFirstResponder() }
         else {
             surface.keyboardArmedUntil = ProcessInfo.processInfo.systemUptime + 15
-            notice = String(localized: "點一下終端機叫出鍵盤", bundle: AppLanguage.bundle)
+            surface.becomeFirstResponder()
         }
     }
 
