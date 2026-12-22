@@ -108,6 +108,17 @@ async function stopPid(pid: number): Promise<void> {
 	try { process.kill(pid, "SIGTERM"); }
 	catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw new MoshError("start-failed"); }
 }
+// 先把紀錄存掉再送 SIGTERM:程序一結束，紀錄檔就已經沒有它;停不掉時把紀錄加回去
+async function forgetThenStop(s: Session): Promise<void> {
+	sessions = sessions.filter((session) => session !== s);
+	saveSessions();
+	try { await stopPid(s.pid); }
+	catch (error) {
+		sessions.push(s);
+		saveSessions();
+		throw error;
+	}
+}
 function logSession(action: string, s: Session): void {
 	console.log(`[mosh] ${action} owner=${s.owner.slice(0, 8)} port=${s.port} pid=${s.pid}`);
 }
@@ -191,9 +202,7 @@ export function closeMoshSessionsWhere(dead: (owner: string) => boolean): Promis
 	return exclusive(async () => {
 		let closed = 0;
 		for (const s of sessions.filter((s) => dead(s.owner))) {
-			await stopPid(s.pid);
-			sessions = sessions.filter((session) => session !== s);
-			saveSessions();
+			await forgetThenStop(s);
 			logSession("revoke", s);
 			closed++;
 		}
@@ -206,9 +215,7 @@ export function closeMoshSession(owner: string, port: number): Promise<boolean> 
 		pruneSessions();
 		const session = sessions.find((s) => s.owner === owner && s.port === port);
 		if (!session) return false;
-		await stopPid(session.pid);
-		sessions = sessions.filter((s) => s !== session);
-		saveSessions();
+		await forgetThenStop(session);
 		logSession("close", session);
 		return true;
 	});
