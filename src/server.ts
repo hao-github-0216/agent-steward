@@ -42,6 +42,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brief } from "./brief.ts";
+import { liteCard, liteProject } from "./board-lite.ts";
 import { isEn, readEnTable, renderIndex, tr } from "./i18n.ts";
 import { DATA_DIR, HOME, HOSTS, isPrivatePath, MISC_ROOTS, PORT, publicUrl, TERMINAL_PORT } from "./config.ts";
 import { dispatchCard, focusProject } from "./dispatch.ts";
@@ -1289,6 +1290,10 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 					const inside = w ? panes.filter((x) => x.workspace_id === w.workspace_id) : [];
 					spaceInfo[p.id] = { label: w?.label, nameDiffers: !!w && (w.label ?? "").trim() !== p.name.trim(), strays: w ? strayPanes(store, p, panes).length : 0, panes: inside.length, working: inside.filter((x) => x.agent && (x.agent_status === "working" || x.agent_status === "blocked")).length };
 				}
+				if (url.searchParams.get("lite") === "1") {
+					const full = url.searchParams.get("full");
+					return send(res, 200, { lite: true, projects: store.projects().map((p) => liteProject(displayProject(p), p.id === full)), cards: store.cards().map(liteCard), spaceInfo, attention: watcher.attention(), watcher: watcher.status(), setup: { missing: missingCoreRoutes() } });
+				}
 				return send(res, 200, { projects: store.projects().map(displayProject), cards: store.cards(), spaceInfo, attention: watcher.attention(), watcher: watcher.status(), setup: { missing: missingCoreRoutes() } });
 			}
 			// ---------- 建立專案 / space ----------
@@ -1545,6 +1550,10 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				return send(res, 200, { dirs });
 			}
 			m = path.match(/^\/api\/projects\/([^/]+)$/);
+			if (req.method === "GET" && m) {
+				const p = store.project(m[1]);
+				return p ? send(res, 200, displayProject(p)) : send(res, 404, { error: "unknown project" });
+			}
 			if (req.method === "POST" && m) {
 				const p = store.project(m[1]);
 				if (!p) return send(res, 404, { error: "unknown project" });
@@ -1649,6 +1658,10 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				return send(res, 200, store.updateCard(card.id, patch));
 			}
 			m = path.match(/^\/api\/cards\/([^/]+)$/);
+			if (req.method === "GET" && m) {
+				const card = store.card(m[1]);
+				return card ? send(res, 200, card) : send(res, 404, { error: "unknown card" });
+			}
 			if (req.method === "POST" && m) {
 				const card = store.card(m[1]);
 				if (!card) return send(res, 404, { error: "unknown card" });
