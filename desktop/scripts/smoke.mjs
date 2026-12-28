@@ -30,6 +30,8 @@ export function parseArgs(args) {
 
 export function isPathInside(root, candidate, platform = process.platform) {
 	const paths = platform === "win32" ? path.win32 : path.posix;
+	// Windows 回報的程序路徑有時帶 \\?\ 開頭(例如 herdr),和一般路徑是同一個檔案
+	if (platform === "win32") [root, candidate] = [root, candidate].map((value) => value.replace(/^\\\\\?\\(?=[a-z]:\\)/i, ""));
 	if (!paths.isAbsolute(root) || !paths.isAbsolute(candidate)) return false;
 	if (platform === "win32") { root = root.toLowerCase(); candidate = candidate.toLowerCase(); }
 	const relative = paths.relative(root, candidate);

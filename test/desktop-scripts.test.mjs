@@ -34,6 +34,8 @@ test("desktop smoke confines POSIX paths to descendants, not sibling prefixes", 
 
 test("desktop smoke handles Windows drive letters and case without matching siblings", () => {
 	assert.equal(isPathInside("C:\\App", "c:\\app\\node.exe", "win32"), true);
+	assert.equal(isPathInside("C:\\App", "\\\\?\\C:\\App\\herdr\\herdr.exe", "win32"), true);
+	assert.equal(isPathInside("C:\\App", "\\\\?\\C:\\Other\\herdr.exe", "win32"), false);
 	for (const candidate of ["C:\\Application\\node.exe", "D:\\App\\node.exe", "C:\\App", "C:\\App\\..\\other\\node.exe"]) assert.equal(isPathInside("C:\\App", candidate, "win32"), false);
 });
 
