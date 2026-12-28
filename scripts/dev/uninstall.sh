@@ -602,6 +602,12 @@ else
 		if loginctl disable-linger "$(id -un)" 2>/dev/null; then say uninstall_linger; fi
 	fi
 fi
+# 手機的 mosh 連線不會跟著服務結束，要另外關掉。
+if [ -f "$ROOT/run/mosh-sessions.json" ]; then
+	for pid in $(grep -oE '"pid":[0-9]+' "$ROOT/run/mosh-sessions.json" | cut -d: -f2); do
+		case "$(ps -o command= -p "$pid" 2>/dev/null)" in *mosh-server*) kill "$pid" 2>/dev/null || true ;; esac
+	done
+fi
 say uninstall_stopped
 
 # 3. 外掛與指令：有收據時只移除記錄過的外掛。

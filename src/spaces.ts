@@ -3,7 +3,7 @@
 import { tr } from "./i18n.ts";
 import { connect } from "node:net";
 import { HERDR_SOCKET } from "./config.ts";
-import { herdrCli, listPanes, listWorkspaces, type HerdrPane, type HerdrWorkspace } from "./herdr.ts";
+import { ensureHerdrServer, herdrCli, listPanes, listWorkspaces, type HerdrPane, type HerdrWorkspace } from "./herdr.ts";
 import { ownerOf } from "./projects.ts";
 import type { Project, Store } from "./store.ts";
 
@@ -80,6 +80,7 @@ export function createSpace(label: string, cwd: string): { space: HerdrWorkspace
  * 派工、跳轉時呼叫(space 被關掉後會在這裡自動重建)。
  */
 export function ensureSpace(store: Store, p: Project): { space: HerdrWorkspace; created: boolean; paneId?: string } {
+	ensureHerdrServer();
 	const spaces = listWorkspaces();
 	const bound = boundSpace(store, p, spaces);
 	if (bound) return { space: bound, created: false };

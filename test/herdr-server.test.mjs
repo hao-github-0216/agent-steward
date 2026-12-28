@@ -26,7 +26,8 @@ if (a === "server" && !b) {
   fs.writeFileSync(pidFile, String(process.pid));
   setInterval(() => {}, 1000);
 } else if (fs.existsSync(pidFile)) {
-  process.stdout.write(JSON.stringify({ result: { workspaces: [], panes: [] } }));
+  const workspace = { workspace_id: "w1", label: "demo" };
+  process.stdout.write(JSON.stringify({ result: { workspaces: [], panes: [], workspace, root_pane: { pane_id: "w1:p1" } } }));
 } else {
   process.stderr.write(JSON.stringify({ error: { code: "server_not_running", message: "no herdr server" } }));
   process.exitCode = 1;
@@ -81,7 +82,7 @@ async function launchSteward(t, running) {
 		if (child.exitCode !== null) throw new Error(errors);
 		return fetch(`http://127.0.0.1:${port}/api/health`).then((r) => r.ok, () => false);
 	});
-	return { home, pidFile, child, exited };
+	return { home, data, port, pidFile, child, exited };
 }
 
 test("herdr server 沒開:管家啟動時開起來,管家結束後 server 還在", noShebang, async (t) => {
@@ -93,6 +94,20 @@ test("herdr server 沒開:管家啟動時開起來,管家結束後 server 還在
 	s.child.stdin.end();
 	await s.exited;
 	assert.ok(alive(pid));
+	assert.equal(readFileSync(join(s.home, "starts"), "utf8"), "x");
+});
+
+test("herdr server 中途被關掉:建立專案時重新開起來", noShebang, async (t) => {
+	const s = await launchSteward(t, true);
+	rmSync(s.pidFile); // server 不見了
+	const folder = join(s.home, "demo");
+	mkdirSync(folder);
+	const base = `http://127.0.0.1:${s.port}`;
+	const response = await fetch(`${base}/api/projects/create`, { method: "POST", body: JSON.stringify({ path: folder }),
+		headers: { origin: base, "content-type": "application/json", "x-steward-local": readFileSync(join(s.data, "local-token"), "utf8").trim() } });
+	const body = await response.json();
+	assert.equal(response.status, 200, JSON.stringify(body));
+	assert.equal(body.project.spaceId, "w1");
 	assert.equal(readFileSync(join(s.home, "starts"), "utf8"), "x");
 });
 

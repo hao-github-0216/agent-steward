@@ -61,6 +61,15 @@ export function trash(abs: string): Promise<void> {
 	});
 }
 
+/**
+ * 管家重啟後還要繼續跑的程式(herdr server、mosh-server)用的啟動指令;spawn 時要再加 detached。
+ * macOS 重啟服務會結束同一個程序群組,detached 就能避開;Linux 的 systemd 會結束整個服務底下的程序,要放進獨立的 scope。
+ */
+export function outliveService(cmd: string, args: string[], source: NodeJS.ProcessEnv = process.env, platform: string = process.platform): { cmd: string; args: string[] } {
+	if (platform !== "linux" || !source.INVOCATION_ID) return { cmd, args };
+	return { cmd: "systemd-run", args: ["--user", "--scope", "--quiet", "--collect", "--", cmd, ...args] };
+}
+
 /** herdr 執行檔 */
 export function herdrBin(): string {
 	if (process.env.HERDR_BIN_PATH) return process.env.HERDR_BIN_PATH;

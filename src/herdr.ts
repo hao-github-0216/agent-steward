@@ -1,7 +1,7 @@
 // herdr 的薄包裝:用 CLI(HERDR_BIN_PATH 或 PATH 上的 herdr)。
 import { execFileSync, spawn } from "node:child_process";
 import { homedir } from "node:os";
-import { herdrBin } from "./platform.ts";
+import { herdrBin, outliveService } from "./platform.ts";
 
 const BIN = herdrBin();
 
@@ -34,9 +34,7 @@ export function herdrServerLaunch(source: NodeJS.ProcessEnv = process.env, platf
 	// 桌面 App 的登入 token 只給管家用,不能流到窗格裡
 	delete env.STEWARD_DESKTOP;
 	delete env.STEWARD_DESKTOP_TOKEN;
-	// systemd 重啟管家時會結束同一個服務底下的所有程序;放進獨立的 scope,更新管家才不會關掉 herdr 裡的 agent
-	if (platform === "linux" && source.INVOCATION_ID) return { cmd: "systemd-run", args: ["--user", "--scope", "--quiet", "--collect", "--", BIN, "server"], env };
-	return { cmd: BIN, args: ["server"], env };
+	return { ...outliveService(BIN, ["server"], source, platform), env };
 }
 
 /**
@@ -51,6 +49,16 @@ export function startHerdrServer(): boolean {
 	child.once("exit", (code) => { if (code) console.error(`[herdr] server 已結束,代碼 ${code}`); });
 	child.unref();
 	return true;
+}
+
+/** 要用 space 之前呼叫:server 沒開就啟動,並等到它能回應(最多 5 秒;它會先還原上次的 space) */
+export function ensureHerdrServer(): void {
+	if (!startHerdrServer()) return;
+	const end = Date.now() + 5000;
+	while (Date.now() < end) {
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+		if (!herdrCli(["workspace", "list"], 2000)?.error) return;
+	}
 }
 
 export interface HerdrPane {

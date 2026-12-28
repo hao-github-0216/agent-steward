@@ -1,7 +1,7 @@
 import "./helpers/git-isolation.mjs";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomBytes, scryptSync } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -138,6 +138,8 @@ test("parses the handshake and detached PID, strips HERDR variables, and persist
 	assert.equal(moshServerPath(), path);
 	const [stored] = records();
 	assert.ok(alive(stored.pid));
+	const groupOf = (pid) => execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim();
+	assert.notEqual(groupOf(stored.pid), groupOf(process.pid), "Restarting steward must not take mosh-server down with it");
 	assert.equal(stored.port, result.port);
 	assert.equal(stored.owner, "parse-owner-long-id");
 	assert.ok(Number.isFinite(stored.createdAt));

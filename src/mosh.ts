@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { dirname, join, posix, resolve } from "node:path";
-import { herdrBin } from "./platform.ts";
+import { herdrBin, outliveService } from "./platform.ts";
 import { DATA_DIR, findTailscale } from "./settings.ts";
 
 type Session = { pid: number; port: number; owner: string; createdAt: number };
@@ -199,7 +199,9 @@ async function launch(path: string, host: string): Promise<{ pid: number; port: 
 	const env: NodeJS.ProcessEnv = { ...process.env, COLORTERM: "truecolor", VSCODE_IPC_HOOK_CLI: "steward-web-terminal",
 		MOSH_SERVER_NETWORK_TMOUT: "604800", MOSH_SERVER_SIGNAL_TMOUT: "60" };
 	for (const name of Object.keys(env)) if (name.startsWith("HERDR_")) delete env[name];
-	const child = spawn(path, ["new", "-c", "256", "-l", "LANG=en_US.UTF-8", "-i", host, "--", herdrBin()], { env, stdio: ["ignore", "pipe", "pipe"] });
+	const run = outliveService(path, ["new", "-c", "256", "-l", "LANG=en_US.UTF-8", "-i", host, "--", herdrBin()]);
+	// 放在獨立的程序群組:重啟或更新管家時,手機的連線才不會斷
+	const child = spawn(run.cmd, run.args, { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
 	let stdout = "", stderr = "", pid: number | undefined;
 	try {
 		return await new Promise((resolve, reject) => {

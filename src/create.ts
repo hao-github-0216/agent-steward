@@ -10,7 +10,7 @@ import { pathInside } from "./platform.ts";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { HOME, isPrivatePath, MISC_ROOTS } from "./config.ts";
-import { herdrCli, listWorkspaces } from "./herdr.ts";
+import { ensureHerdrServer, herdrCli, listWorkspaces } from "./herdr.ts";
 import { ownerOf } from "./projects.ts";
 import { bind, createSpace, projectOfSpace, strayPanes } from "./spaces.ts";
 import type { Steward } from "./steward.ts";
@@ -59,6 +59,7 @@ export function createProject(store: Store, steward: Steward, watcher: Watcher, 
 
 	// ---------- 名稱與 space 重複 ----------
 	const name = (b.spaceName ?? "").trim() || basename(folder);
+	ensureHerdrServer();
 	const spaces = listWorkspaces();
 	const sameSpace = spaces.find((w) => norm(w.label) === norm(name));
 	const owner = sameSpace ? projectOfSpace(store, sameSpace.workspace_id) : undefined;
