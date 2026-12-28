@@ -50,3 +50,29 @@
   Pop $1
   Pop $0
 !macroend
+
+; 移除 App 時 herdr 可能還在背景執行,herdr.exe 會因此刪不掉。
+; 這時使用者已經確認移除、App 也關了:先請 herdr 正常結束,再強制結束還留著的,最後補刪檔案。
+; 更新時不處理,App 會先問過使用者再關 herdr。
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+  ${AndIf} ${FileExists} "$INSTDIR\herdr\herdr.exe"
+    Push $0
+    nsExec::Exec /TIMEOUT=5000 '"$INSTDIR\herdr\herdr.exe" server stop'
+    Pop $0
+    ; 只結束安裝資料夾裡的 herdr;系統回報的路徑可能帶 \\?\ 開頭,所以比對結尾。
+    nsExec::Exec /TIMEOUT=20000 `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'herdr.exe' -and $$_.ExecutablePath -like '*$INSTDIR\herdr\herdr.exe' } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force }"`
+    Pop $0
+    ; 程序結束後,檔案要過一下才會解除占用。
+    ${For} $0 1 20
+      Delete "$INSTDIR\herdr\herdr.exe"
+      ${IfNot} ${FileExists} "$INSTDIR\herdr\herdr.exe"
+        ${Break}
+      ${EndIf}
+      Sleep 250
+    ${Next}
+    RMDir "$INSTDIR\herdr"
+    RMDir "$INSTDIR"
+    Pop $0
+  ${EndIf}
+!macroend

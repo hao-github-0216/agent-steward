@@ -416,6 +416,15 @@ jobs:
           try {
             node desktop/scripts/smoke.mjs --exe $executables[0].FullName
             if ($LASTEXITCODE -ne 0) { throw 'Desktop smoke test failed' }
+            # Uninstall while herdr is running: one on the default socket, one the uninstaller can only force-close.
+            $herdr = Join-Path $installDir 'herdr\herdr.exe'
+            Start-Process -FilePath $herdr -ArgumentList 'server' -WindowStyle Hidden
+            $env:HERDR_SOCKET_PATH = Join-Path $env:RUNNER_TEMP 'uninstall-test-herdr.sock'
+            Start-Process -FilePath $herdr -ArgumentList 'server' -WindowStyle Hidden
+            Remove-Item Env:HERDR_SOCKET_PATH
+            Start-Sleep -Seconds 3
+            $running = @(Get-Process herdr -ErrorAction SilentlyContinue).Count
+            if ($running -lt 2) { throw "Expected two running herdr servers before uninstalling, found $running" }
           } finally {
             $uninstaller = Join-Path $installDir 'uninstall.exe'
             if (-not (Test-Path $uninstaller -PathType Leaf)) { throw 'Missing NSIS uninstaller' }
@@ -428,6 +437,8 @@ jobs:
               Get-CimInstance Win32_Process | Where-Object { "$($_.ExecutablePath) $($_.CommandLine)" -match 'steward|herdr' } | Format-List ProcessId,ParentProcessId,Name,CommandLine
               throw "Installation directory remains: $installDir"
             }
+            if (Get-Process herdr -ErrorAction SilentlyContinue) { throw 'herdr is still running after uninstalling' }
+            Write-Host 'PASS: uninstalled with herdr running; no files or herdr processes remain'
           }
       - uses: actions/upload-artifact@v4
         with:

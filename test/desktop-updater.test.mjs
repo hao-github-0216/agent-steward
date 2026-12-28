@@ -119,12 +119,17 @@ test("Windows App uses per-machine installation and quiet updates with a per-use
 	assert.equal(nsis.installMode, "perMachine");
 	assert.equal(nsis.displayLanguageSelector, false);
 	assert.equal(nsis.installerHooks, "./windows/hooks.nsh");
-	const hook = await readFile(join("desktop/src-tauri", nsis.installerHooks), "utf8");
+	const hook = (await readFile(join("desktop/src-tauri", nsis.installerHooks), "utf8")).replaceAll("\r\n", "\n");
 	assert.match(hook, /!macro NSIS_HOOK_PREINSTALL\b/);
 	assert.match(hook, /ReadRegStr \$0 HKCU "\$\{UNINSTKEY\}" "InstallLocation"/);
 	assert.match(hook, /ReadRegStr \$1 HKCU "\$\{UNINSTKEY\}" "UninstallString"/);
 	assert.match(hook, /ExecWait '"\$1" \/S _\?=\$0' \$3/);
 	assert.match(hook, /Delete "\$0\\uninstall\.exe"/);
 	assert.match(hook, /RMDir "\$0"/);
+	// 移除(不是更新)時要關掉安裝資料夾裡的 herdr,herdr.exe 才刪得掉
+	const uninstall = hook.slice(hook.indexOf("!macro NSIS_HOOK_POSTUNINSTALL"));
+	assert.match(uninstall, /^!macro NSIS_HOOK_POSTUNINSTALL\n\s*\$\{If\} \$UpdateMode <> 1/);
+	assert.match(uninstall, /"\$INSTDIR\\herdr\\herdr\.exe" server stop/);
+	assert.match(uninstall, /-like '\*\$INSTDIR\\herdr\\herdr\.exe'/);
 	assert.doesNotMatch(hook, /\b(?:Abort|Quit|MessageBox)\b|RMDir \/r|\.agent-steward/);
 });
