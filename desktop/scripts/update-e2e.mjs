@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { isolatedEnv, pickPorts, isSafePort, isPathInside, safePath, parseMacProcesses } from "./smoke.mjs";
+import { localCookie, isolatedEnv, pickPorts, isSafePort, isPathInside, safePath, parseMacProcesses } from "./smoke.mjs";
 import { sign, manifest } from "./updater-artifacts.mjs";
 
 const exec = promisify(execFile);
@@ -102,13 +102,13 @@ export async function portOpen(port) {
 	});
 }
 
-async function healthy(port) {
+async function healthy(port, dataDir) {
 	try {
 		const response = await fetch(`http://127.0.0.1:${port}/api/health`, { redirect: "error", signal: AbortSignal.timeout(1000) });
 		if (response.status !== 200) { await response.body?.cancel(); return false; }
 		const health = await response.json();
 		if (health.ok !== true || health.mode !== "desktop") return false;
-		const terminal = await fetch(`http://127.0.0.1:${port}/terminal/`, { redirect: "error", signal: AbortSignal.timeout(1000) });
+		const terminal = await fetch(`http://127.0.0.1:${port}/terminal/`, { redirect: "error", signal: AbortSignal.timeout(1000), headers: { cookie: await localCookie(port, dataDir) } });
 		await terminal.body?.cancel();
 		return terminal.status === 200;
 	} catch { return false; }
@@ -315,7 +315,7 @@ export async function updateE2E({ oldApp, newFile, newVersion, keyFile, port }) 
 					const { stdout } = await run("/bin/ps", ["eww", "-p", String(main.pid), "-o", "command="], options);
 					if (!stdout.includes(` HOME=${home} `) && !stdout.trimEnd().endsWith(` HOME=${home}`)) return false;
 				}
-				if (!await healthy(ports[0])) return false;
+				if (!await healthy(ports[0], realData || safePath(home, ".agent-steward"))) return false;
 				if (!(await appProcesses(appRoot, options)).some((entry) => entry.pid === main.pid && ownsProcess(appRoot, entry))) return false;
 				newPid = main.pid;
 				return true;

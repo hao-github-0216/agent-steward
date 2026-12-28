@@ -1,6 +1,7 @@
 // 管家常駐程式進入點(launchd 啟動)。
 import { tr } from "./i18n.ts";
-import { STORE_PATH } from "./config.ts";
+import { chmodSync } from "node:fs";
+import { DATA_DIR, STORE_PATH } from "./config.ts";
 import { justAnswered } from "./followup.ts";
 import { startHerdrServer } from "./herdr.ts";
 import { notify } from "./notify.ts";
@@ -16,6 +17,8 @@ import { settings } from "./settings.ts";
 
 // 第一次執行時建立設定檔(從這台電腦偵測 Tailscale、pi、Hermes)
 settings();
+// 專案資料、對話與紀錄只給本人看,同一台電腦的其他帳號不能直接讀檔
+if (process.platform !== "win32") chmodSync(DATA_DIR, 0o700);
 
 // 診斷:記錄模型請求在網路層失敗的真正原因(OpenAI SDK 只回 "Connection error.")
 const realFetch = globalThis.fetch;
@@ -116,22 +119,22 @@ setBadgeSource(() => {
 	return a.waiting + a.blocked;
 });
 watcher.start();
-const stopServer = startServer(store, steward, watcher);
+const stopServer = startServer(store, steward, watcher, { onPortChange: () => { void shutdown(75); } });
 
 const desktop = process.env.STEWARD_DESKTOP === "1";
 let shuttingDown = false;
-const shutdown = async () => {
+const shutdown = async (exitCode = 0) => {
 	if (shuttingDown) return;
 	shuttingDown = true;
-	if (desktop) setTimeout(() => process.exit(0), 3000);
+	if (desktop || exitCode === 75) setTimeout(() => process.exit(exitCode), 3000);
 	watcher.stop();
-	await Promise.all([desktop ? stopServer() : undefined, steward.close().catch(() => undefined)]);
-	process.exit(0);
+	await Promise.all([desktop || exitCode === 75 ? stopServer() : undefined, steward.close().catch(() => undefined)]);
+	process.exit(exitCode);
 };
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+process.on("SIGTERM", () => { void shutdown(); });
+process.on("SIGINT", () => { void shutdown(); });
 if (desktop) {
-	process.stdin.once("end", shutdown);
-	process.stdin.once("close", shutdown);
+	process.stdin.once("end", () => { void shutdown(); });
+	process.stdin.once("close", () => { void shutdown(); });
 	process.stdin.resume();
 }

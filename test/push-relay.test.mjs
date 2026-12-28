@@ -284,9 +284,11 @@ test("status/register/test 路由使用新格式，保留舊 configured 並隱�
 		const { startServer } = await import(${JSON.stringify(url("server.ts"))});
 		const stop = startServer(new Store(join(home, "state.json")), {}, {});
 		await new Promise((done) => setImmediate(done));
+		const { localSession } = await import(${JSON.stringify(new URL("./helpers/local-session.mjs", import.meta.url).href)});
+		const cookie = await localSession("http://127.0.0.1:" + apiPort, dataDir);
 		const request = async (path, body) => {
 			const response = await fetch("http://127.0.0.1:" + apiPort + "/api/push/" + path, {
-				method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json", connection: "close", "x-steward-local": readFileSync(join(dataDir, "local-token"), "utf8").trim() },
+				method: body === undefined ? "GET" : "POST", headers: { "content-type": "application/json", connection: "close", cookie, "x-steward-local": readFileSync(join(dataDir, "local-token"), "utf8").trim() },
 				...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(10_000),
 			});
 			return { status: response.status, body: await response.json() };

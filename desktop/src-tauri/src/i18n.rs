@@ -9,6 +9,7 @@ pub enum Lang {
 const ZH: &[(&str, &str)] = &[
     ("name", "專案管家"), ("running", "執行中"), ("starting", "啟動中"),
     ("stopped", "服務停止了"), ("occupied", "連接埠 {port} 被其他程式占用"),
+    ("occupied_other", "另一個帳號的專案管家正在使用連接埠 {port}"),
     ("setup_failed", "設定沒有完成，看紀錄"),
     ("open", "打開專案管家"), ("terminal", "打開終端機"),
     ("open_last_project", "打開最近通知的專案"),
@@ -20,6 +21,7 @@ const ZH: &[(&str, &str)] = &[
     ("takeover", "偵測到用安裝指令裝的專案管家正在背景執行。要改由 App 管理嗎？設定與資料都會保留；舊的背景服務會停用並移除，舊的程式檔先留著。"),
     ("takeover_accept", "改由 App 管理"), ("takeover_decline", "結束 App"),
     ("occupied_detail", "連接埠 {port} 被其他程式占用，App 沒有繼續重新啟動服務。請先關閉占用這個連接埠的程式，或在設定檔更換連接埠，再選「重新啟動服務」。"),
+    ("occupied_other_detail", "另一個帳號的專案管家正在使用連接埠 {port}。因為已開啟手機連線，App 不會自動更換連接埠，以免手機無法連線。請到 settings.json 設定檔更換連接埠，再選「重新啟動服務」。"),
     ("ok", "知道了"), ("error", "無法完成操作，請查看紀錄。"),
     ("update_development", "這是開發版，不檢查更新。"),
     ("update_busy", "App 正在檢查或處理更新，請先完成目前的更新視窗。"),
@@ -35,6 +37,7 @@ const ZH: &[(&str, &str)] = &[
 const EN: &[(&str, &str)] = &[
     ("name", "Agent Steward"), ("running", "Running"), ("starting", "Starting"),
     ("stopped", "Services stopped"), ("occupied", "Port {port} is used by another program"),
+    ("occupied_other", "Agent Steward for another account is using port {port}"),
     ("setup_failed", "Setup is incomplete; check the logs"),
     ("open", "Open Agent Steward"), ("terminal", "Open terminal"),
     ("open_last_project", "Open Last Notified Project"),
@@ -46,6 +49,7 @@ const EN: &[(&str, &str)] = &[
     ("takeover", "An installation made with the install command was detected. Let the App manage Agent Steward instead? Your settings and data will be kept. The old background services will be disabled and removed, but the old program files will be left in place."),
     ("takeover_accept", "Let the App manage it"), ("takeover_decline", "Quit App"),
     ("occupied_detail", "Port {port} is used by another program. The App has stopped restarting its services. Close that program, or change the port in settings, then choose “Restart services”."),
+    ("occupied_other_detail", "Agent Steward for another account is using port {port}. Because phone access is enabled, the App will not change the port automatically, so that paired phones can still connect. Change the port in the settings.json file, then choose “Restart services”."),
     ("ok", "OK"), ("error", "The operation failed. Please check the logs."),
     ("update_development", "This is a development build. App updates are not configured."),
     ("update_busy", "The App is already checking or handling an update. Please finish the current update dialog first."),
@@ -106,6 +110,24 @@ mod tests {
         assert_eq!(keys(EN).len(), EN.len());
         assert!(ZH.iter().chain(EN).all(|(_, value)| !value.is_empty()));
     }
+    #[test]
+    fn account_conflict_explains_phone_access_and_manual_port_changes() {
+        for lang in [Lang::ZhTw, Lang::En] {
+            let summary = lang.port("occupied_other", 40001);
+            let detail = lang.port("occupied_other_detail", 40001);
+            assert!(summary.contains("40001"));
+            assert!(detail.contains("40001"));
+            assert!(detail.contains("settings.json"));
+            assert!(!detail.contains("{port}"));
+        }
+        assert!(Lang::ZhTw
+            .text("occupied_other_detail")
+            .contains("因為已開啟手機連線"));
+        assert!(Lang::En
+            .text("occupied_other_detail")
+            .contains("phone access is enabled"));
+    }
+
     #[test]
     fn explicit_language_precedes_system_locale() {
         assert_eq!(

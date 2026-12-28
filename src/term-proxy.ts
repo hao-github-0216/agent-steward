@@ -1,8 +1,25 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { DATA_DIR } from "./settings.ts";
 import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { constants, createDeflateRaw, inflateRawSync, type DeflateRaw } from "node:zlib";
+
+type TerminalEndpoint = { socket: string; port?: never; header: string } | { port: number; socket?: never; header: string };
+
+/** 每次轉接都重新讀取這次 ttyd 啟動時寫下的連線資訊。 */
+export function terminalEndpoint(): TerminalEndpoint | undefined {
+	try {
+		const endpoint = JSON.parse(readFileSync(join(DATA_DIR, "run", "ttyd.json"), "utf8"));
+		if (process.platform !== "win32") {
+			if (typeof endpoint.socket === "string" && isAbsolute(endpoint.socket)) return { socket: endpoint.socket, header: "X-Steward-User" };
+		} else if (Number.isInteger(endpoint.port) && endpoint.port > 0 && endpoint.port <= 65535 && /^X-Steward-[a-f0-9]{32}$/.test(endpoint.header)) {
+			return { port: endpoint.port, header: endpoint.header };
+		}
+	} catch { /* 連線資訊不存在或不完整 */ }
+}
 
 const MAX_FRAME = 16 * 1024 * 1024;
 const MAX_INFLATED = 4 * 1024 * 1024;
@@ -140,7 +157,7 @@ export function deflateMessage(stream: DeflateRaw, payload: Buffer): Promise<Buf
 	});
 }
 
-export function bridgeTerminalSocket(client: Duplex, head: Buffer, upstream: Socket, req: IncomingMessage, userToken: string): void {
+export function bridgeTerminalSocket(client: Duplex, head: Buffer, upstream: Socket, req: IncomingMessage, userToken: string, authHeader = "X-Steward-User"): void {
 	let closed = false, closing = false, upBusy = false, clientBusy = false;
 	let mode: "handshake" | "frames" | "pipe" = "handshake";
 	let response = Buffer.alloc(0);
@@ -301,6 +318,6 @@ export function bridgeTerminalSocket(client: Duplex, head: Buffer, upstream: Soc
 		if (name.startsWith("x-steward-") || name === "authorization" || name === "sec-websocket-extensions") continue;
 		lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
 	}
-	lines.push(`x-steward-user: ${userToken}`);
+	lines.push(`${authHeader}: ${userToken}`);
 	upstream.write(lines.join("\r\n") + "\r\n\r\n");
 }

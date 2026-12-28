@@ -978,6 +978,12 @@ ttyd_note() {
 	fi
 }
 
+# 啟動前依目前帳號確認埠號,失敗時沿用原值。
+if port_info=$(STEWARD_DATA_DIR="$ROOT" "$NODE" --experimental-strip-types --no-warnings "$APP/src/ports.ts" 2>>"$ROOT/logs/steward.err.log"); then
+	new_port=$(printf '%s' "$port_info" | "$NODE" -e 'let text="";process.stdin.on("data",c=>text+=c);process.stdin.on("end",()=>{try{const p=JSON.parse(text);if(Number.isInteger(p.port)&&p.port>0&&p.port<=65535)process.stdout.write(String(p.port));}catch{process.exitCode=1;}})' 2>/dev/null) || new_port=
+	[ -z "$new_port" ] || PORT=$new_port
+fi
+
 # ---------- 8. 登入時自動啟動 ----------
 if without autostart; then say service_skipped; else
 	PATHS="$LOCALBIN:$BINDIR:$(dirname "$NODE"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"

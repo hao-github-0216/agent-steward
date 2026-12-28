@@ -28,7 +28,13 @@ const TOOLS = [
 	},
 ];
 
-export async function runMcp(base) {
+function stewardBase() {
+	let savedPort;
+	try { savedPort = JSON.parse(readFileSync(join(process.env.STEWARD_DATA_DIR ?? join(homedir(), ".agent-steward"), "settings.json"), "utf8")).server?.port; } catch { /* 沒有可讀的設定時使用預設埠 */ }
+	return process.env.STEWARD_URL ?? `http://127.0.0.1:${process.env.STEWARD_PORT ?? savedPort ?? 8791}`;
+}
+
+export async function runMcp(base = stewardBase()) {
 	const cwd0 = process.env.PWD ?? process.cwd();
 	const agent = process.env.STEWARD_AGENT ?? "mcp";
 	const call = async (path, init) => {

@@ -8,6 +8,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizePairingCode, PAIRING_ALPHABET, PairingCodes } from "../src/pairing.ts";
+import { localSession } from "./helpers/local-session.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const HOME = mkdtempSync(join(tmpdir(), "steward-pairing-"));
@@ -32,14 +33,14 @@ async function freePort() {
 	assert.ok(![8791, 8792, 8793].includes(port));
 	return port;
 }
-async function launch(t, { tailscale = false, lan = false, publicUrl = "", lang = "zh-TW", desktop = false } = {}) {
+async function launch(t, { tailscale = false, lan = false, publicUrl = "", lang = "zh-TW", desktop = false, password = true } = {}) {
 	const home = mkdtempSync(join(HOME, "child-"));
 	const data = join(home, "data");
 	mkdirSync(data);
 	const config = structuredClone(DEFAULTS);
 	Object.assign(config, { aiDetected: true, setupDone: true });
 	Object.assign(config.server, { tailnetBindReviewed: true, publicUrl, hosts: ["127.0.0.1"] });
-	Object.assign(config.access, { passwordHash, requireLocalToken: true, tailscale: { enabled: tailscale }, lan: { enabled: lan } });
+	Object.assign(config.access, { passwordHash: password ? passwordHash : "", requireLocalToken: true, tailscale: { enabled: tailscale }, lan: { enabled: lan } });
 	config.ui.lang = lang;
 	config.patrol.enabled = false;
 	config.push.relay = "";
@@ -268,6 +269,24 @@ test("HTTP:Tailscale 未開啟或沒有 publicUrl 時不能產生配對碼", { t
 	writeFileSync(join(f.data, "settings.json"), JSON.stringify(settings));
 	await f.start();
 	assert.equal((await f.browserPost("/api/auth/pair")).status, 409);
+});
+
+test("HTTP:沒設密碼的已配對 session 從區網與 Tailscale 仍可使用", { timeout: 25000 }, async (t) => {
+	const f = await launch(t, { password: false, tailscale: true, publicUrl: "https://pairing-test.example.invalid/" });
+	f.cookie = await localSession(f.base, f.data);
+	const pair = await generate(f);
+	const response = await f.post("/api/auth/pair/redeem", { code: pair.code, device: "已配對手機" }, { "x-forwarded-for": "192.0.2.10" });
+	assert.equal(response.status, 200);
+	const cookie = response.headers.get("set-cookie").split(";")[0];
+	for (const remote of [{ "x-forwarded-for": "192.0.2.10" }, { "x-forwarded-for": "100.64.1.2", "tailscale-user-login": "paired@example.invalid" }]) {
+		const headers = { cookie, ...remote };
+		assert.equal((await f.request("/api/board", { headers })).status, 200);
+		assert.equal((await f.request("/api/settings", { headers })).status, 200);
+		const status = await (await f.request("/api/auth/status", { headers })).json();
+		assert.equal(status.how, "pairing");
+		assert.equal(status.hasPassword, false);
+		assert.equal(status.unlocked, true);
+	}
 });
 
 test("HTTP:配對錯誤訊息與預設裝置名稱有英文翻譯", { timeout: 25000 }, async (t) => {

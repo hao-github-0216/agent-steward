@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import type { Duplex } from "node:stream";
 import { appendFileSync, closeSync, mkdirSync, openSync, statSync as fileStat } from "node:fs";
-import { authorize, authorizeTerminal, authAllowed, clientAddress, currentSetupCode, hasDesktopToken, hasLocalToken, hasPassword, hasSetupCode, isPureLocal, listSessions, lock, login, logout, recordAuthFailure, revokeOthers, revokeSession, sessionLive, setPassword, unlock, unlockSession, issueSession } from "./terminal-auth.ts";
+import { authorize, authorizeTerminal, authAllowed, clientAddress, issueLocalTicket, redeemLocalTicket, hasDesktopToken, hasLocalToken, hasPassword, hasSetupCode, isPureLocal, listSessions, lock, login, logout, recordAuthFailure, revokeOthers, revokeSession, sessionLive, setPassword, unlock, unlockSession, issueSession } from "./terminal-auth.ts";
 import { addCredential, addDeviceKey, hasCredentialFor, hasDeviceKey, hostIsIp, listCredentials, listDeviceKeys, newChallenge, removeCredential, removeDeviceKey, userId as webauthnUserId, verifyDeviceLogin, verifyLogin, verifyRegistration } from "./webauthn.ts";
 import { normalizePairingCode, PairingCodes } from "./pairing.ts";
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -17,13 +17,14 @@ import { desktopSignal, expandHome, findTailscale, onSettingsChange, providerLab
 import { hermesSecret, notify } from "./notify.ts";
 import { APP_DIR, agentIdOf, chooseCardAgent, dispatchableAgents, listAgents, setAgent } from "./agents.ts";
 import { checkUpdate } from "./update.ts";
+import { resolvePorts } from "./ports.ts";
 import { checkIntegrity, integrityStatus } from "./integrity.ts";
 import { serveOff, serveOn } from "./tailscale.ts";
 import { cancelLogin, loginStatus, startLogin, submitCode } from "./oauth-login.ts";
 import { stewardAuth } from "./auth-store.ts";
 import { buildLatex } from "./latex.ts";
 import { PasteError, savePastedImage } from "./term-paste.ts";
-import { bridgeTerminalSocket } from "./term-proxy.ts";
+import { bridgeTerminalSocket, terminalEndpoint } from "./term-proxy.ts";
 import { closeMoshSession, closeMoshSessionsWhere, MoshError, moshStatus, startMoshSession, tailnetIPv4 } from "./mosh.ts";
 import { checkMoshUpdate, upgradeMosh } from "./mosh-update.ts";
 import { findSnapPane, parseSnap, snapPrompt, terminalContext } from "./snap.ts";
@@ -44,7 +45,7 @@ import { fileURLToPath } from "node:url";
 import { brief } from "./brief.ts";
 import { liteCard, liteProject } from "./board-lite.ts";
 import { isEn, readEnTable, renderIndex, tr } from "./i18n.ts";
-import { DATA_DIR, HOME, HOSTS, isPrivatePath, MISC_ROOTS, PORT, publicUrl, TERMINAL_PORT } from "./config.ts";
+import { DATA_DIR, HOME, HOSTS, isPrivatePath, MISC_ROOTS, PORT, publicUrl } from "./config.ts";
 import { dispatchCard, focusProject } from "./dispatch.ts";
 import { askCard, cancelQuestion, FollowUpError, retryQuestion } from "./followup.ts";
 import { BranchError, callerPane, closeBranch, draftHandoff, mainAlive, openBranch, pickMainPane, queueHandoff } from "./branch.ts";
@@ -226,7 +227,7 @@ async function reapMosh(): Promise<void> {
 	}
 }
 
-export function startServer(store: Store, steward: Steward, watcher: Watcher): () => Promise<void> {
+export function startServer(store: Store, steward: Steward, watcher: Watcher, options: { onPortChange?: () => void } = {}): () => Promise<void> {
 	void reapMosh();
 	const moshReaper = setInterval(() => void reapMosh(), 10 * 60_000).unref();
 	const clients = new Set<ServerResponse>();
@@ -611,14 +612,6 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 	};
 
 	const pairing = new PairingCodes();
-	const warnedPaths = new Set<string>();
-	const warnOnce = (path: string): true => {
-		if (!warnedPaths.has(path)) {
-			warnedPaths.add(path);
-			console.warn(`[auth] ${path}: ${tr("本機請求沒帶權杖,下一版會擋")}`);
-		}
-		return true;
-	};
 
 	const lanIps = () => Object.values(networkInterfaces()).flat().filter((n) => n && n.family === "IPv4" && !n.internal && !n.address.startsWith("100.")).map((n) => n!.address);
 	const hostname = (host: string) => host.toLowerCase().replace(/^\[|\]$/g, "");
@@ -707,7 +700,18 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 					const a = await authorize(req);
 					const rpId = hostRpId(req);
 					const webauthnOk = !!rpId && !hostIsIp(rpId);
-					return send(res, 200, { authed: a.ok, unlocked: a.ok && a.unlocked, how: a.ok ? a.how : undefined, user: a.ok ? a.user : undefined, hasPassword: hasPassword(), local: isPureLocal(req), reason: a.ok ? undefined : a.reason, hasPasskey: webauthnOk && hasCredentialFor(rpId!), webauthn: webauthnOk, setupCode: !hasPassword() && isPureLocal(req) ? currentSetupCode() : undefined });
+					return send(res, 200, { authed: a.ok, unlocked: a.ok && a.unlocked, how: a.ok ? a.how : undefined, user: a.ok ? a.user : undefined, hasPassword: hasPassword(), local: isPureLocal(req), reason: a.ok ? undefined : a.reason, hasPasskey: webauthnOk && hasCredentialFor(rpId!), webauthn: webauthnOk, needsLocalProof: !a.ok && !hasPassword() && isPureLocal(req) });
+				}
+				if (req.method === "POST" && path === "/api/auth/ticket") {
+					const r = issueLocalTicket(req);
+					return r.ok ? send(res, 200, { ticket: r.ticket }) : send(res, r.status, { error: r.error });
+				}
+				if (req.method === "POST" && path === "/api/auth/ticket/redeem") {
+					const b = await body(req);
+					const r = redeemLocalTicket(req, { ticket: String(b?.ticket ?? ""), setupCode: String(b?.setupCode ?? "") });
+					if (!r.ok) return send(res, r.status, { error: r.error });
+					res.writeHead(200, { "content-type": "application/json; charset=utf-8", "set-cookie": r.cookie, "cache-control": "no-store" });
+					return res.end(JSON.stringify({ ok: true }));
 				}
 				if (req.method === "POST" && path === "/api/auth/login") {
 					const r = login(req, String((await body(req)).password ?? ""));
@@ -843,7 +847,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 						unlockSession(req);
 						return send(res, 200, { ok: true });
 					}
-					if (a.ok) return send(res, 200, { ok: true }); // 本機免登入或桌面 token:沒有 cookie 要發
+					if (a.ok) return send(res, 200, { ok: true }); // 桌面權杖沒有 cookie 要發。
 					const s = issueSession(req, "passkey");
 					res.writeHead(200, { "content-type": "application/json; charset=utf-8", "set-cookie": s.cookie, "cache-control": "no-store" });
 					return res.end(JSON.stringify({ ok: true }));
@@ -880,7 +884,16 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 				if (req.method === "POST" && path === "/api/auth/password") {
 					const b = await body(req);
 					if (!hasPassword()) {
-						if (!hasLocalToken(req) && !hasSetupCode(String(b.setupCode ?? ""))) return send(res, 403, { error: tr("首次設定密碼需要本機權杖或設定碼") });
+						const a = await authorize(req);
+						if (!hasLocalToken(req) && !(a.ok && a.how === "local")) {
+							// 設定碼只有 8 位數,和密碼共用失敗次數限制,免得被逐一猜中
+							const denied = authAllowed(req);
+							if (denied) return send(res, denied.status, { error: denied.error });
+							if (!hasSetupCode(String(b.setupCode ?? ""))) {
+								if (b.setupCode) recordAuthFailure(req);
+								return send(res, 403, { error: tr("首次設定密碼需要本機權杖、設定碼或本機登入") });
+							}
+						}
 					} else {
 						const a = await authorize(req);
 						if (!a.ok) return send(res, a.status, { error: a.reason, login: a.login });
@@ -900,7 +913,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 			const LOCAL_INTEGRATION = new Set(["/api/brief", "/api/ask", "/api/report", "/api/projects", "/api/patrol/run"]);
 			// 支線也給本機的 steward 指令用(只限本機直連,和 ask/report 一樣)
 			const localApi = LOCAL_INTEGRATION.has(path) || path === "/api/branch" || path.startsWith("/api/branch/");
-			if (path.startsWith("/api/") && !OPEN.has(path) && !(localApi && (hasLocalToken(req) || (!settings().access.requireLocalToken && isPureLocal(req) && warnOnce(path))))) {
+			if (path.startsWith("/api/") && !OPEN.has(path) && !(localApi && hasLocalToken(req))) {
 				const a = await authorize(req, { active: path !== "/api/events" });
 				if (!a.ok) return send(res, a.status, { error: a.reason, login: a.login });
 				if (!a.unlocked) return send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
@@ -1853,21 +1866,16 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 		}
 	};
 
-	// /terminal/* 轉接到只綁本機的 ttyd(herdr 網頁終端機);HTTP 與 WebSocket 都轉
-	// 只把「管家已放行」交給 ttyd(ttyd 以 --auth-header X-Steward-User 啟動);用戶端自帶的同名標頭與密碼一律拿掉。
-	// 值要短:ttyd 在 WebSocket 階段把它複製進很小的緩衝區,太長(例如帳號+中文裝置名)會直接拒絕連線。
-	// 完整身分只寫在管家記錄裡。
+	// HTTP 與 WebSocket 都依 ttyd.json 轉接,只帶轉接層指定的認證標頭。
+	// ttyd 的認證值保持簡短,完整身分只寫在管家記錄裡。
 	const TTYD_USER_TOKEN = "steward";
-	const upstreamHeaders = (req: IncomingMessage, user: string) => {
+	const upstreamHeaders = (req: IncomingMessage, authHeader: string) => {
 		const h: Record<string, string | string[] | undefined> = { ...req.headers };
-		delete h["x-steward-user"];
-		delete h["x-steward-desktop"];
-		delete h["x-steward-local"];
-		delete h.authorization;
-		h["x-steward-user"] = TTYD_USER_TOKEN;
-		void user;
+		for (const name of Object.keys(h)) if (name.startsWith("x-steward-") || name === "authorization") delete h[name];
+		h[authHeader] = TTYD_USER_TOKEN;
 		return h;
 	};
+	const terminalUnavailable = () => tr("終端機服務沒有在跑({hint})", { hint: process.platform === "win32" ? tr("工作排程器裡的「{name}」", { name: SERVICE.terminal }) : serviceHint("terminal") });
 	const proxyHttp = (req: IncomingMessage, res: ServerResponse) => {
 		proxyHttpInner(req, res).catch((e) => {
 			console.error("[terminal] 轉接失敗", e);
@@ -1887,11 +1895,14 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 			return;
 		}
 		if (!auth.unlocked) return send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
-		const up = httpRequest({ host: "127.0.0.1", port: TERMINAL_PORT, method: req.method, path: req.url, headers: upstreamHeaders(req, auth.user) }, (r) => {
+		const endpoint = terminalEndpoint();
+		if (!endpoint) return send(res, 502, terminalUnavailable(), "text/plain; charset=utf-8");
+		const target = endpoint.socket ? { socketPath: endpoint.socket } : { host: "127.0.0.1", port: endpoint.port };
+		const up = httpRequest({ ...target, method: req.method, path: req.url, headers: upstreamHeaders(req, endpoint.header) }, (r) => {
 			res.writeHead(r.statusCode ?? 502, r.headers);
 			r.pipe(res);
 		});
-		up.on("error", () => send(res, 502, tr("終端機服務沒有在跑({hint})", { hint: process.platform === "win32" ? tr("工作排程器裡的「{name}」", { name: SERVICE.terminal }) : serviceHint("terminal") }), "text/plain; charset=utf-8"));
+		up.on("error", () => send(res, 502, terminalUnavailable(), "text/plain; charset=utf-8"));
 		req.pipe(up);
 	};
 	const proxyUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -1910,10 +1921,13 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 			return;
 		}
 		if (!auth.unlocked) return socket.end("HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n");
-		const up = netConnect(TERMINAL_PORT, "127.0.0.1", () => {
+		const endpoint = terminalEndpoint();
+		if (!endpoint) return socket.end("HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\n\r\n");
+		const target = endpoint.socket ? { path: endpoint.socket } : { host: "127.0.0.1", port: endpoint.port! };
+		const up = netConnect(target, () => {
 			console.log(new Date().toISOString(), "[terminal] 連線", auth.user);
 		});
-		bridgeTerminalSocket(socket, head, up, req, TTYD_USER_TOKEN);
+		bridgeTerminalSocket(socket, head, up, req, TTYD_USER_TOKEN, endpoint.header);
 	};
 
 	// 區網存取開啟:聽所有網路介面(區網的人要用密碼登入);否則只聽設定的位址(本機 + tailnet IP)
@@ -1921,6 +1935,7 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 	const hosts = lan && !process.env.STEWARD_HOSTS ? ["0.0.0.0"] : HOSTS;
 	const listening = new Map<string, Server>();
 	let integrityTimer: ReturnType<typeof setTimeout> | undefined;
+	let resolvingPorts = false;
 	for (const host of hosts) {
 		const server = createServer((req, res) => (req.url === "/terminal" || req.url?.startsWith("/terminal/") ? proxyHttp(req, res) : handler(req, res).catch((e) => {
 			// handler 外漏的錯誤只記錄並回 500,服務繼續跑
@@ -1930,7 +1945,23 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher): (
 		})));
 		listening.set(host, server);
 		server.on("upgrade", proxyUpgrade);
-		server.on("error", (e) => console.error(`[server] 綁定 ${host}:${PORT} 失敗:${e.message}`));
+		server.on("error", async (e) => {
+			console.error(`[server] 綁定 ${host}:${PORT} 失敗:${e.message}`);
+			if (!("code" in e) || e.code !== "EADDRINUSE" || host !== "127.0.0.1" || process.env.STEWARD_DESKTOP === "1" || process.env.STEWARD_PORT !== undefined || resolvingPorts) return;
+			resolvingPorts = true;
+			try {
+				const result = await resolvePorts();
+				if (result.changed) {
+					console.error("[server]", tr("埠號已改為 {port},服務將以新埠重新啟動", { port: result.port }));
+					if (options.onPortChange) options.onPortChange();
+					else process.exit(75);
+				} else if (result.conflict !== null) {
+					console.error("[server]", tr("埠 {port} 被另一個帳號占用;已啟用遠端存取,不能自動換埠", { port: result.conflict }));
+				}
+			} catch (error) {
+				console.error("[server]", tr("無法檢查替代埠:{error}", { error: error instanceof Error ? error.message : String(error) }));
+			}
+		});
 		server.listen(PORT, host, () => {
 			console.log(`[server] http://${host}:${PORT}`);
 			if (!integrityTimer) integrityTimer = setTimeout(async () => {

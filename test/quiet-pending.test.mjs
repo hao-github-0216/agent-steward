@@ -232,13 +232,15 @@ test("API:brief/ask 不記候選;report 記候選;board 保留 pending 並自動
 	assert.ok(![8791, 8792, 8793, 8797, 8807].includes(port));
 	http.Server.prototype.listen = originalListen;
 	const base = "http://127.0.0.1:" + port;
+	const { localSession } = await import(${JSON.stringify(new URL("./helpers/local-session.mjs", import.meta.url).href)});
+	const cookie = await localSession(base, process.env.STEWARD_DATA_DIR);
 	const get = async (path) => {
-		const r = await fetch(base + path);
+		const r = await fetch(base + path, { headers: { cookie } });
 		assert.equal(r.status, 200);
 		return r.json();
 	};
 	const post = async (path, body) => {
-		const r = await fetch(base + path, { method: "POST", headers: { "content-type": "application/json", "x-steward-local": readFileSync(join(process.env.STEWARD_DATA_DIR, "local-token"), "utf8").trim() }, body: JSON.stringify(body) });
+		const r = await fetch(base + path, { method: "POST", headers: { "content-type": "application/json", cookie, "x-steward-local": readFileSync(join(process.env.STEWARD_DATA_DIR, "local-token"), "utf8").trim() }, body: JSON.stringify(body) });
 		assert.equal(r.status, 200);
 		return r.json();
 	};

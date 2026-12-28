@@ -525,14 +525,14 @@ test("本機權杖採 0600、重啟不變;嚴格模式擋無權杖與錯誤權�
 	await exec(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", code], { env: { ...f.env, TEST_TOKEN: f.token }, timeout: 5000 });
 });
 
-test("過渡期保留本機整合(舊版 CLI 沒帶 Origin 也可用),同一路徑只警告一次", { timeout: 20000 }, async (t) => {
+test("requireLocalToken 舊設定不再放行無權杖的本機整合", { timeout: 20000 }, async (t) => {
 	const f = await launch(t, { requireLocalToken: false });
-	for (let n = 0; n < 2; n++) assert.equal((await f.post("/api/ask", askPrivate(f), { origin: f.base })).status, 200);
-	for (let n = 0; n < 2; n++) assert.equal((await f.request("/api/projects")).status, 200);
-	assert.equal((await f.post("/api/ask", askPrivate(f))).status, 200);
+	for (let n = 0; n < 2; n++) assert.equal((await f.post("/api/ask", askPrivate(f), { origin: f.base })).status, 401);
+	for (let n = 0; n < 2; n++) assert.equal((await f.request("/api/projects")).status, 401);
+	assert.equal((await f.post("/api/ask", askPrivate(f))).status, 401);
 	assert.equal((await f.post("/api/ask", askPrivate(f), { "sec-fetch-site": "cross-site" })).status, 403);
-	assert.equal(f.output.split("/api/ask: 本機請求沒帶權杖").length - 1, 1);
-	assert.equal(f.output.split("/api/projects: 本機請求沒帶權杖").length - 1, 1);
+	assert.equal(f.output.split("/api/ask: 本機請求沒帶權杖").length - 1, 0);
+	assert.equal(f.output.split("/api/projects: 本機請求沒帶權杖").length - 1, 0);
 });
 
 test("Tailscale 帳號標頭與舊允許清單不再免密碼", { timeout: 20000 }, async (t) => {
@@ -775,17 +775,22 @@ test("ttyd 轉接在解鎖時可用;WebDAV 不受 Origin、Host 與解鎖閘門�
 		wsHeaders = req.headers;
 		socket.end("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
 	});
-	await new Promise((resolve, reject) => { upstream.once("error", reject); upstream.listen(Number(f.env.STEWARD_TERMINAL_PORT), "127.0.0.1", resolve); });
-	t.after(() => new Promise((resolve) => upstream.close(resolve)));
+	const socketDir = mkdtempSync(join(tmpdir(), "au-"));
+	const socketPath = join(socketDir, "ttyd.sock");
+	const authHeader = process.platform === "win32" ? `X-Steward-${randomBytes(16).toString("hex")}` : "X-Steward-User";
+	await new Promise((resolve, reject) => { upstream.once("error", reject); if (process.platform === "win32") upstream.listen(Number(f.env.STEWARD_TERMINAL_PORT), "127.0.0.1", resolve); else upstream.listen(socketPath, resolve); });
+	mkdirSync(join(f.data, "run"), { recursive: true, mode: 0o700 });
+	writeFileSync(join(f.data, "run", "ttyd.json"), JSON.stringify(process.platform === "win32" ? { port: Number(f.env.STEWARD_TERMINAL_PORT), header: authHeader } : { socket: socketPath }), { mode: 0o600 });
+	t.after(() => new Promise((resolve) => upstream.close(() => { rmSync(socketDir, { recursive: true, force: true }); resolve(); })));
 	await f.login();
 	const response = await f.browser("/terminal/", { headers: { "x-steward-user": "forged", "x-steward-local": f.token, authorization: "forged" } });
 	assert.equal(response.status, 200);
 	assert.equal(await response.text(), "terminal fixture");
-	assert.equal(forwarded["x-steward-user"], "steward");
+	assert.equal(forwarded[authHeader.toLowerCase()], "steward");
 	assert.equal(forwarded["x-steward-local"], undefined);
 	assert.equal(forwarded.authorization, undefined);
 	assert.equal(await upgrade(f, { cookie: f.cookie, origin: f.base, "x-steward-user": "forged", "x-steward-local": f.token }), 101);
-	assert.equal(wsHeaders["x-steward-user"], "steward");
+	assert.equal(wsHeaders[authHeader.toLowerCase()], "steward");
 	assert.equal(wsHeaders["x-steward-local"], undefined);
 	writeFileSync(join(f.projects.normal.root, "example.docx"), "Office fixture");
 	const linkResponse = await f.browserPost(`/api/code/${f.projects.normal.id}/office/link`, { path: "example.docx" });
@@ -913,11 +918,12 @@ test("passkey:用 IP 位址打開時 WebAuthn 停用,options 回 400", { timeout
 	assert.equal(status.hasPasskey, false);
 });
 
-test("沒設定密碼時,只有純本機請求能在 status 拿到設定碼", { timeout: 25000 }, async (t) => {
+test("沒設定密碼時 status 不提供設定碼,只提示純本機需要身分證明", { timeout: 25000 }, async (t) => {
 	const f = await launch(t, { password: false });
 	const status = await (await f.request("/api/auth/status")).json();
 	assert.equal(status.hasPassword, false);
-	assert.match(status.setupCode, /^\d{8}$/);
+	assert.equal(Object.hasOwn(status, "setupCode"), false);
+	assert.equal(status.needsLocalProof, true);
 	const forwarded = await (await f.request("/api/auth/status", { headers: { "x-forwarded-for": "100.64.1.2" } })).json();
 	assert.equal(forwarded.setupCode, undefined);
 	const tailscale = await (await f.request("/api/auth/status", { headers: { "tailscale-user-login": "test@example.invalid" } })).json();

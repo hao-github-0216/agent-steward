@@ -1,13 +1,32 @@
-// 網頁終端機:用 ttyd 跑 herdr,只綁 127.0.0.1,由管家網頁 /terminal/ 轉接。
-// 登入由管家轉接層負責,ttyd 只認管家加上的 X-Steward-User 標頭(外面連不到 ttyd)。
-// macOS 和 Windows 共用(開機自動啟動的服務執行這支)。
+// 網頁終端機由 /terminal/ 轉接;Unix 只聽私人 socket,Windows 使用每次啟動產生的秘密標頭。
 import { spawn } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { tr } from "./i18n.ts";
 import { herdrBin, ttydBin } from "./platform.ts";
 import { DATA_DIR, settings } from "./settings.ts";
 
-const port = String(process.env.STEWARD_TERMINAL_PORT ?? settings().server.terminalPort);
+const windows = process.platform === "win32";
+const port = Number(process.env.STEWARD_TERMINAL_PORT ?? settings().server.terminalPort);
+const runDir = join(DATA_DIR, "run");
+mkdirSync(runDir, { recursive: true, mode: 0o700 });
+if (!windows) chmodSync(runDir, 0o700);
+let temporaryDir: string | undefined;
+let socket = join(runDir, "ttyd.sock");
+if (!windows && Buffer.byteLength(socket) > 100) {
+	temporaryDir = mkdtempSync(join(tmpdir(), "st-"));
+	chmodSync(temporaryDir, 0o700);
+	socket = join(temporaryDir, "ttyd.sock");
+}
+if (!windows) rmSync(socket, { force: true });
+const authHeader = windows ? `X-Steward-${randomBytes(16).toString("hex")}` : "X-Steward-User";
+const endpoint = windows ? { port, header: authHeader } : { socket };
+const infoFile = join(runDir, "ttyd.json");
+const pidFile = join(runDir, "ttyd.pid");
+const infoTmp = `${infoFile}.${process.pid}.tmp`;
 const env: NodeJS.ProcessEnv = { ...process.env, COLORTERM: "truecolor" };
 // 從 herdr 裡啟動時會帶 HERDR_* 變數,herdr 會以為自己被巢狀執行而拒絕啟動
 for (const k of Object.keys(env)) if (k.startsWith("HERDR_")) delete env[k];
@@ -16,8 +35,8 @@ for (const k of Object.keys(env)) if (k.startsWith("HERDR_")) delete env[k];
 env.VSCODE_IPC_HOOK_CLI = "steward-web-terminal";
 
 const args = [
-	"--interface", "127.0.0.1", "--port", port,
-	"--base-path", "/terminal", "--writable", "--auth-header", "X-Steward-User",
+	...(windows ? ["--interface", "127.0.0.1", "--port", String(port)] : ["--interface", socket]),
+	"--base-path", "/terminal", "--writable", "--auth-header", authHeader,
 	"--client-option", "fontSize=15",
 	"--client-option", process.platform === "win32" ? "fontFamily=Cascadia Mono, Consolas, monospace" : "fontFamily=Menlo, monospace",
 	"--client-option", "lineHeight=1.15",
@@ -28,18 +47,34 @@ const args = [
 	herdrBin(),
 ];
 const exe = ttydBin();
-const runDir = join(DATA_DIR, "run");
-const pidFile = join(runDir, "ttyd.pid");
-mkdirSync(runDir, { recursive: true });
-const child = spawn(exe, args, { env, stdio: "inherit" });
+const child = spawn(exe, args, { env, stdio: windows ? ["ignore", "pipe", "pipe"] : "inherit" });
+if (windows) {
+	// 逐行移除認證標頭,跨輸出區塊的秘密也不會進入紀錄。
+	for (const [input, output] of [[child.stdout!, process.stdout], [child.stderr!, process.stderr]] as const) {
+		createInterface({ input }).on("line", (line) => output.write(line.replace(new RegExp(authHeader, "gi"), "X-Steward-***") + "\n"));
+	}
+}
 let desktopShutdown = false;
 let killTimer: ReturnType<typeof setTimeout> | undefined;
-process.on("exit", () => { try { rmSync(pidFile, { force: true }); } catch { /* 已經移除或無法存取 */ } });
-child.once("spawn", () => {
-	try { writeFileSync(pidFile, JSON.stringify({ pid: child.pid, exe }) + "\n"); }
-	catch (error) { console.error("[terminal] 無法寫入 ttyd.pid", error); child.kill("SIGTERM"); process.exit(1); }
+process.on("exit", () => {
+	for (const file of [pidFile, infoFile, infoTmp, ...(!windows ? [socket] : [])]) {
+		try { rmSync(file, { force: true }); } catch { /* 已移除或無法存取 */ }
+	}
+	if (temporaryDir) { try { rmSync(temporaryDir, { recursive: true, force: true }); } catch { /* 已移除或無法存取 */ } }
 });
-child.on("error", (error) => { console.error("[terminal] ttyd 啟動失敗", error); process.exit(1); });
+child.once("spawn", () => {
+	try {
+		writeFileSync(pidFile, JSON.stringify({ pid: child.pid, exe }) + "\n", { mode: 0o600 });
+		writeFileSync(infoTmp, JSON.stringify(endpoint) + "\n", { mode: 0o600 });
+		renameSync(infoTmp, infoFile);
+		if (!windows) chmodSync(infoFile, 0o600);
+	} catch {
+		console.error("[terminal]", tr("無法寫入終端機連線資訊"));
+		child.kill("SIGTERM");
+		process.exit(1);
+	}
+});
+child.on("error", () => { console.error("[terminal]", tr("ttyd 啟動失敗")); process.exit(1); });
 child.on("exit", (code) => {
 	clearTimeout(killTimer);
 	process.exit(desktopShutdown ? 0 : (code ?? 1));

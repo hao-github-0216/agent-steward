@@ -142,7 +142,8 @@ Config files are backed up as `*.bak-steward-YYYYMMDD` before any change.
 
 ## Remote access and security
 
-- Listens on `127.0.0.1` only by default. To set the admin password the first time, open the steward on this computer, or enter the setup code from `~/.agent-steward/setup-code`.
+- Listens on `127.0.0.1` only by default. Until you set an admin password, opening the steward from the App or with `steward board` signs you in automatically. If you type the address yourself, enter the setup code from `~/.agent-steward/setup-code`.
+- **Several accounts on one computer**: each account has its own steward and data. Other accounts cannot see your projects or use your terminal. If another account is already using the port, the steward picks a new one. It keeps the port when Tailscale or LAN access is on, so that paired phones can still connect; in that case, change the port in the settings file yourself.
 - **Every device signs in**: after you sign in with the admin password, the device is remembered for 30 days (or until it goes unused for 14 days). Settings → Access lists signed-in devices and lets you sign each one out.
 - **Unlock every time you open it**: the web page asks you to unlock with Touch ID / Face ID / Windows Hello or the password whenever you open it (new tab, restarted browser) or after 15 minutes without activity. Add Touch ID in Settings → Access first; it works only on `localhost` or the Tailscale HTTPS address. The iPhone / iPad app asks for Face ID when it starts or after you have been away for more than a minute.
 - **Tailscale**: sets up `tailscale serve` for HTTPS; you still sign in.

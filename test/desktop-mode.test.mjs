@@ -7,6 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
+import { localSession } from "./helpers/local-session.mjs";
+
+const localCookies = new Map();
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const WIN = process.platform === "win32";
@@ -94,10 +97,12 @@ async function main(t, desktop, options) {
 		const response = await fetch(base + "/api/health", { signal: AbortSignal.timeout(500), headers: { connection: "close" } });
 		return response.ok ? response.json() : undefined;
 	}).catch((error) => { throw new Error(proc.output(), { cause: error }); });
-	return { ...f, ...proc, base, health };
+	const cookie = options?.password ? "" : await localSession(base, f.data);
+	if (cookie) localCookies.set(base, cookie);
+	return { ...f, ...proc, base, health, cookie };
 }
 async function put(base, patch) {
-	const response = await fetch(base + "/api/settings", { method: "PUT", headers: { "content-type": "application/json", connection: "close", origin: base }, body: JSON.stringify({ settings: patch }) });
+	const response = await fetch(base + "/api/settings", { method: "PUT", headers: { "content-type": "application/json", connection: "close", origin: base, cookie: localCookies.get(base) ?? "" }, body: JSON.stringify({ settings: patch }) });
 	const data = await response.json();
 	assert.equal(response.status, 200, JSON.stringify(data));
 	return data;
@@ -107,7 +112,7 @@ test("desktop main reports its mode, applies settings signals/setup, and exits w
 	const f = await main(t, true);
 	assert.equal(f.health.ok, true);
 	assert.equal(f.health.mode, "desktop");
-	const response = await fetch(f.base + "/api/settings", { headers: { connection: "close" } });
+	const response = await fetch(f.base + "/api/settings", { headers: { connection: "close", cookie: f.cookie } });
 	const body = await response.json();
 	assert.equal(body.desktop, true);
 	assert.equal(typeof body.platform, "string");
@@ -132,7 +137,7 @@ test("desktop main reports its mode, applies settings signals/setup, and exits w
 test("service main reports service mode, emits no desktop signals, and ignores stdin EOF", { timeout: 30_000 }, async (t) => {
 	const f = await main(t, false);
 	assert.equal(f.health.mode, "service");
-	const response = await fetch(f.base + "/api/settings", { headers: { connection: "close" } });
+	const response = await fetch(f.base + "/api/settings", { headers: { connection: "close", cookie: f.cookie } });
 	assert.equal((await response.json()).desktop, false);
 	await put(f.base, { ui: { lang: "en" }, desktop: { autostart: false, herdrCli: false, herdrConfig: false } });
 	f.child.stdin.end();
@@ -460,7 +465,7 @@ test("service App download button opens downloadUrl in a new tab in both languag
 
 test("desktop update API emits only the fixed command and persists autoUpdate", { timeout: 30_000 }, async (t) => {
 	const f = await main(t, true);
-	const request = (body) => fetch(f.base + "/api/desktop/update", { method: "POST", headers: { "content-type": "application/json", connection: "close", origin: f.base }, body: JSON.stringify(body) });
+	const request = (body) => fetch(f.base + "/api/desktop/update", { method: "POST", headers: { "content-type": "application/json", connection: "close", origin: f.base, cookie: f.cookie }, body: JSON.stringify(body) });
 	for (const body of [{ url: "https://example.invalid/evil" }, { version: "99.0.0" }, { tag: "v99.0.0" }, [], null]) {
 		assert.equal((await request(body)).status, 400);
 	}
@@ -471,7 +476,7 @@ test("desktop update API emits only the fixed command and persists autoUpdate", 
 	await waitFor(() => f.output().includes('@@desktop {"cmd":"update"}\n'));
 	assert.equal(f.output().split('@@desktop {"cmd":"update"}\n').length - 1, 1);
 	for (const value of ["false", 0, null]) {
-		const invalid = await fetch(f.base + "/api/settings", { method: "PUT", headers: { "content-type": "application/json", connection: "close", origin: f.base }, body: JSON.stringify({ settings: { desktop: { autoUpdate: value } } }) });
+		const invalid = await fetch(f.base + "/api/settings", { method: "PUT", headers: { "content-type": "application/json", connection: "close", origin: f.base, cookie: f.cookie }, body: JSON.stringify({ settings: { desktop: { autoUpdate: value } } }) });
 		assert.equal(invalid.status, 400);
 	}
 	assert.equal((await put(f.base, { desktop: { autoUpdate: false } })).settings.desktop.autoUpdate, false);

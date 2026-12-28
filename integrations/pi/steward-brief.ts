@@ -6,7 +6,9 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const BASE = process.env.STEWARD_URL ?? `http://127.0.0.1:${process.env.STEWARD_PORT ?? 8791}`;
+let savedPort: number | undefined;
+try { savedPort = JSON.parse(readFileSync(join(process.env.STEWARD_DATA_DIR ?? join(homedir(), ".agent-steward"), "settings.json"), "utf8")).server?.port; } catch { /* 沒有可讀的設定時使用預設埠 */ }
+const BASE = process.env.STEWARD_URL ?? `http://127.0.0.1:${process.env.STEWARD_PORT ?? savedPort ?? 8791}`;
 
 /**
  * 網頁終端機複製:pi 1.0 起預設全螢幕,會接管滑鼠,反白的文字只寫進主機的剪貼簿,

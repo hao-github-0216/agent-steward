@@ -7,7 +7,7 @@ mod takeover;
 mod updater;
 
 use i18n::Lang;
-use paths::{read_settings, Paths};
+use paths::{browser_url, read_settings, Paths};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -31,6 +31,7 @@ pub enum Status {
     Running,
     Stopped,
     Occupied(u16),
+    OccupiedByOtherAccount(u16),
 }
 
 #[derive(Clone)]
@@ -65,6 +66,7 @@ pub fn refresh_menu(app: &AppHandle, desktop: &Desktop) -> tauri::Result<()> {
         Status::Running => lang.text("running").into(),
         Status::Stopped => lang.text("stopped").into(),
         Status::Occupied(port) => lang.port("occupied", port),
+        Status::OccupiedByOtherAccount(port) => lang.port("occupied_other", port),
     };
     let title = format!(
         "{} v{} ● — {state}",
@@ -168,13 +170,36 @@ pub fn show_error(app: &AppHandle, desktop: &Desktop, detail: &str) {
         .show(|_| {});
 }
 
-pub fn open_browser(app: &AppHandle, desktop: &Desktop, fragment: &str) {
-    if let Err(error) = app
-        .opener()
-        .open_url(desktop.paths.url(fragment), None::<&str>)
-    {
-        show_error(app, desktop, &format!("open browser: {error}"));
+fn request_browser_ticket(port: u16, token: &str) -> Option<String> {
+    let reply = supervisor::request_with_timeout(
+        port,
+        "POST",
+        "/api/auth/ticket",
+        Some(token),
+        None,
+        Duration::from_secs(1),
+    )
+    .ok()?;
+    if reply.status != 200 {
+        return None;
     }
+    let ticket = reply.json["ticket"].as_str()?;
+    (ticket.len() == 64 && ticket.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| ticket.to_string())
+}
+
+pub fn open_browser(app: &AppHandle, desktop: &Arc<Desktop>, fragment: &str) {
+    let app = app.clone();
+    let desktop = desktop.clone();
+    let fragment = fragment.to_string();
+    std::thread::spawn(move || {
+        let port = desktop.paths.port();
+        let ticket = request_browser_ticket(port, &desktop.token);
+        let url = browser_url(port, &fragment, ticket.as_deref());
+        if app.opener().open_url(url, None::<&str>).is_err() {
+            show_error(&app, &desktop, "open browser failed");
+        }
+    });
 }
 
 fn encode_url_component(value: &str) -> String {
@@ -421,7 +446,112 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::encode_url_component;
+    use super::{browser_url, encode_url_component, request_browser_ticket};
+    use std::{
+        io::{Read, Write},
+        net::{Ipv4Addr, TcpListener},
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    fn serve_ticket_once(status: u16, body: String) -> (u16, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                assert_eq!(socket.read(&mut byte).unwrap(), 1);
+                request.push(byte[0]);
+                assert!(request.len() < 4096);
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("POST /api/auth/ticket HTTP/1.0\r\n"));
+            assert!(request.contains("\r\nx-steward-desktop: test-only\r\n"));
+            assert!(request.contains("\r\nContent-Length: 0\r\n"));
+            let reply = format!(
+                "HTTP/1.0 {status} Reply\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).unwrap();
+        });
+        (port, server)
+    }
+
+    #[test]
+    fn browser_ticket_uses_a_real_authenticated_local_post() {
+        let ticket = "a1".repeat(32);
+        let body = serde_json::json!({"ticket": ticket}).to_string();
+        let (port, server) = serve_ticket_once(200, body);
+        let received = request_browser_ticket(port, "test-only");
+        assert!(received.as_deref() == Some(ticket.as_str()));
+        assert!(browser_url(port, "#terminal", received.as_deref())
+            .ends_with(&format!("#terminal&ticket={ticket}")));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn browser_ticket_falls_back_for_password_rejection_and_invalid_replies() {
+        for (status, body) in [
+            (200, r#"{"ticket":null}"#.to_string()),
+            (
+                403,
+                serde_json::json!({"ticket": "a".repeat(64)}).to_string(),
+            ),
+            (200, "not json".to_string()),
+            (200, "{}".to_string()),
+            (
+                200,
+                serde_json::json!({"ticket": "a".repeat(63)}).to_string(),
+            ),
+            (
+                200,
+                serde_json::json!({"ticket": "g".repeat(64)}).to_string(),
+            ),
+        ] {
+            let (port, server) = serve_ticket_once(status, body);
+            let ticket = request_browser_ticket(port, "test-only");
+            assert!(ticket.is_none());
+            assert_eq!(
+                browser_url(port, "?project=p", ticket.as_deref()),
+                format!("http://localhost:{port}/?project=p")
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn browser_ticket_falls_back_when_connection_fails() {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        assert!(request_browser_ticket(port, "test-only").is_none());
+    }
+
+    #[test]
+    fn browser_ticket_stops_waiting_after_one_second() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (release, wait) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (_socket, _) = listener.accept().unwrap();
+            wait.recv_timeout(Duration::from_secs(3)).unwrap();
+        });
+        let started = Instant::now();
+        assert!(request_browser_ticket(port, "test-only").is_none());
+        let elapsed = started.elapsed();
+        release.send(()).unwrap();
+        server.join().unwrap();
+        assert!(elapsed >= Duration::from_millis(900));
+        assert!(elapsed < Duration::from_millis(1500));
+    }
 
     #[test]
     fn encode_url_component_percent_encodes_utf8_and_preserves_unreserved_bytes() {

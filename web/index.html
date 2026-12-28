@@ -1038,6 +1038,15 @@ try {
 <script src="/web/chatmd.js"></script>
 <script>
 // ---------- 活動、登入與鎖定 ----------
+const localTicketBoot = (() => {
+	const parts = location.hash.slice(1).split("&");
+	const proof = parts.find((part) => part.startsWith("ticket="));
+	if (!proof) return Promise.resolve();
+	const hash = parts.filter((part) => !part.startsWith("ticket=")).filter(Boolean).join("&");
+	history.replaceState(null, "", location.pathname + location.search + (hash ? `#${hash}` : ""));
+	return authRequest("/api/auth/ticket/redeem", { ticket: proof.slice(7) }).catch(() => {});
+})();
+let localAuthenticated = false;
 const ACTIVE_WINDOW_MS = 60_000;
 const FRONTEND_IDLE_MS = 15 * 60_000;
 let lastActivityAt = Date.now();
@@ -1050,7 +1059,7 @@ let resumeAuthBoot = null;
 const appMode = () => document.documentElement.classList.contains("inapp");
 function resetIdleTimer() {
 	clearTimeout(idleTimer);
-	if (appMode() || loginShown) return;
+	if (appMode() || loginShown || localAuthenticated) return;
 	idleTimer = setTimeout(() => {
 		if (Date.now() - lastActivityAt < FRONTEND_IDLE_MS) return resetIdleTimer();
 		// 先遮住內容,不讓慢速或失敗的鎖定請求留下可操作的畫面。
@@ -1084,9 +1093,18 @@ resetIdleTimer();
 			if (!headers.has("X-Steward-Active")) headers.set("X-Steward-Active", "1");
 			init = { ...init, headers };
 		}
+		if (apiPath && !apiPath.startsWith("/api/auth/")) await localTicketBoot;
 		const r = await realFetch(input, init);
 		if ((r.status === 401 || r.status === 403) && apiPath && !apiPath.startsWith("/api/auth/")) {
-			r.clone().json().then((d) => { if (d && ("login" in d || d.locked === true)) showLogin(d); }).catch(() => {});
+			r.clone().json().then(async (d) => {
+				if (!d || !("login" in d || d.locked === true)) return;
+				if (d.login === false) {
+					const status = await authRequest("/api/auth/status", undefined, "GET");
+					if (status.authed && status.unlocked) return;
+					return showLogin({ ...d, needsLocalProof: status.needsLocalProof });
+				}
+				showLogin(d);
+			}).catch(() => {});
 		}
 		return r;
 	};
@@ -1114,10 +1132,16 @@ async function authRequest(url, data, method = "POST") {
 	return result;
 }
 async function initAuthLock() {
+	await localTicketBoot;
 	if (appMode()) return;
 	try {
 		const status = await authRequest("/api/auth/status", undefined, "GET");
-		if (!status.authed) return;
+		if (!status.authed) {
+			await new Promise((resolve) => { resumeAuthBoot = resolve; showLogin({ ...status, login: status.hasPassword, error: status.reason }); });
+			return;
+		}
+		localAuthenticated = status.how === "local";
+		if (localAuthenticated) { resetIdleTimer(); return; }
 		let marked = false;
 		try { marked = sessionStorage.getItem("steward.unlocked") === "1"; } catch {}
 		if (!marked) await fetch("/api/auth/lock", { method: "POST" }).catch(() => {});
@@ -1130,7 +1154,7 @@ async function initAuthLock() {
 function showLogin(d = {}) {
 	const locked = d.locked === true;
 	if (locked && appMode() && toApp({ type: "locked" })) return;
-	const mode = locked ? "locked" : "login";
+	const mode = d.needsLocalProof ? "local" : locked ? "locked" : "login";
 	if (loginShown && loginMode === mode) return;
 	if (!loginShown) loginBackground = [...document.body.children].filter((el) => !el.inert);
 	loginObserver?.disconnect();
@@ -1140,7 +1164,9 @@ function showLogin(d = {}) {
 	try { sessionStorage.removeItem("steward.unlocked"); } catch {}
 	const w = document.createElement("div");
 	w.className = "loginwrap";
-	w.innerHTML = !locked && d.login === false
+	w.innerHTML = mode === "local"
+		? `<form class="loginbox" role="dialog" aria-modal="true" aria-label="${esc(tr("確認本機身分"))}"><h2>${tr("專案管家")}</h2><p>${tr("請從選單列/系統匣的專案管家打開,或在終端機執行 steward board")}</p><p class="hint">${tr("設定碼在 ~/.agent-steward/setup-code")}</p><input type="text" name="setupCode" autocomplete="off" placeholder="${esc(tr("設定碼"))}" aria-label="${esc(tr("設定碼"))}"><button type="submit">${tr("繼續")}</button><div class="loginerr" role="alert"></div></form>`
+		: !locked && d.login === false
 		? `<div class="loginbox" role="dialog" aria-modal="true"><h2>${tr("專案管家")}</h2><p>${esc(d.error || tr("還沒設定管理密碼"))}</p></div>`
 		: `<form class="loginbox" role="dialog" aria-modal="true" aria-label="${esc(locked ? tr("已鎖定") : tr("登入"))}"><h2>${locked ? tr("已鎖定") : tr("登入")}</h2><p class="hint">${locked ? tr("已經登入,解鎖後繼續使用") : tr("請輸入管理密碼")}</p><button class="primary" type="button" data-touch hidden>${locked ? tr("用 Touch ID 解鎖") : tr("用 Touch ID 登入")}</button><input type="password" name="pw" autocomplete="current-password" placeholder="${esc(tr("管理密碼"))}" aria-label="${esc(tr("管理密碼"))}"><button type="submit">${locked ? tr("解鎖") : tr("登入")}</button><div class="loginerr" role="alert"></div></form>`;
 	// inert 同時阻擋鍵盤、滑鼠與 iframe 焦點,保留原本就停用的元素。
@@ -1159,7 +1185,7 @@ function showLogin(d = {}) {
 		w.remove(); loginBackground.forEach((el) => { el.inert = false; });
 		loginBackground = [];
 		loginShown = false; loginMode = null; recordActivity();
-		if (mode === "login") { location.reload(); return; }
+		if (mode === "login" || mode === "local") { location.reload(); return; }
 		const term = document.getElementById("term");
 		if (term?.getAttribute("src")) term.src = term.src;
 		if (resumeAuthBoot) { const resume = resumeAuthBoot; resumeAuthBoot = null; resume(); }
@@ -1177,7 +1203,9 @@ function showLogin(d = {}) {
 	};
 	w.querySelector("form")?.addEventListener("submit", (e) => {
 		e.preventDefault();
-		run(() => authRequest(locked ? "/api/auth/unlock" : "/api/auth/login", { password: w.querySelector("input").value }));
+		run(() => mode === "local"
+			? authRequest("/api/auth/ticket/redeem", { setupCode: w.querySelector("input").value.trim() })
+			: authRequest(locked ? "/api/auth/unlock" : "/api/auth/login", { password: w.querySelector("input").value }));
 	});
 	const touch = w.querySelector("[data-touch]");
 	if (touch) {
@@ -2670,7 +2698,7 @@ function renderSettings() {
 				<label class="field">${tr("新密碼(至少 8 個字)")}<input type="password" id="pwNew" autocomplete="new-password"></label>
 				<label class="field">${tr("再輸入一次")}<input type="password" id="pwNew2" autocomplete="new-password"></label>
 			</div>
-			${!setState.auth?.hasPassword && !setState.auth?.setupCode ? `<label class="field">${tr("設定碼")}<input type="text" id="pwSetupCode" autocomplete="off"></label><div class="hint">${tr("在管家這台電腦的 ~/.agent-steward/setup-code,或管家啟動紀錄裡")}</div>` : ""}
+			${!setState.auth?.hasPassword && setState.auth?.how !== "local" ? `<label class="field">${tr("設定碼")}<input type="text" id="pwSetupCode" autocomplete="off"></label><div class="hint">${tr("設定碼在 ~/.agent-steward/setup-code")}</div>` : ""}
 			<div><button class="small" id="pwSet">${setState.auth?.hasPassword ? tr("修改密碼") : tr("設定密碼")}</button>${setState.auth?.how === "password" ? ` <button class="small" id="logoutBtn">${tr("登出這個瀏覽器")}</button>` : ""}</div>
 			${accessAuthPane()}
 			<h4>${tr("Tailscale 遠端存取")}</h4>
@@ -2807,11 +2835,13 @@ function renderSettings() {
 	$("pwSet")?.addEventListener("click", async () => {
 		const next = $("pwNew").value, next2 = $("pwNew2").value;
 		if (next !== next2) return toast(tr("兩次輸入的新密碼不一樣"));
-		const r = await post("/api/auth/password", { current: $("pwCur")?.value ?? "", next, setupCode: setState.auth?.setupCode || $("pwSetupCode")?.value.trim() || "" }).catch(() => ({ error: tr("連不上管家") }));
+		const r = await post("/api/auth/password", { current: $("pwCur")?.value ?? "", next, setupCode: $("pwSetupCode")?.value.trim() || "" }).catch(() => ({ error: tr("連不上管家") }));
 		if (!r.ok) return toast(r.error || tr("設定失敗"));
 		toast(tr("管理密碼已設定"));
 		collectSettings();
 		setState.auth = await fetch("/api/auth/status").then((x) => x.json()).catch(() => setState.auth);
+		localAuthenticated = setState.auth?.how === "local";
+		resetIdleTimer();
 		renderSettings(); syncPwBanner();
 	});
 	$("logoutBtn")?.addEventListener("click", async () => { await post("/api/auth/logout", {}); try { sessionStorage.removeItem("steward.unlocked"); } catch {} location.reload(); });
@@ -4073,7 +4103,8 @@ initAuthLock().then(load).then(() => {
 	if (location.hash === "#code") setMode("code");
 	// app:網頁載好了(在這之前 app 叫的換模式、換專案可能沒接到,app 會再對一次);放最後,模式已經照網址切好
 	if (inApp()) toApp({ type: "ready", mode: document.body.classList.contains("term") ? "term" : document.body.classList.contains("code") ? "code" : "board", project: sel });
-}); connect();
+	connect();
+});
 </script>
 <script src="/web/code.js"></script>
 <script src="/web/snap.js"></script>

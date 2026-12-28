@@ -122,9 +122,22 @@ async function portOpen(port) {
 	});
 }
 
-async function get(port, endpoint, json = false) {
+/** 用資料目錄裡的本機權杖換一個登入 cookie(還沒設密碼時,本機連線也要先證明是本人)。 */
+export async function localCookie(port, dataDir) {
 	checkPort(port);
-	const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, { redirect: "error", signal: AbortSignal.timeout(1000) });
+	const post = (endpoint, headers, body) => fetch(`http://127.0.0.1:${port}${endpoint}`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(1000), headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+	const token = (await readFile(join(dataDir, "local-token"), "utf8")).trim();
+	const { ticket } = await (await post("/api/auth/ticket", { "x-steward-local": token }, {})).json();
+	const redeemed = await post("/api/auth/ticket/redeem", {}, { ticket });
+	await redeemed.body?.cancel();
+	const cookie = redeemed.headers.get("set-cookie")?.split(";")[0];
+	if (redeemed.status !== 200 || !cookie) throw new Error("local sign-in failed");
+	return cookie;
+}
+
+async function get(port, endpoint, json = false, cookie = "") {
+	checkPort(port);
+	const response = await fetch(`http://127.0.0.1:${port}${endpoint}`, { redirect: "error", signal: AbortSignal.timeout(1000), headers: cookie ? { cookie } : {} });
 	if (response.status !== 200) { await response.body?.cancel(); return false; }
 	if (json) return (await response.json()).mode === "desktop";
 	await response.body?.cancel();
@@ -206,7 +219,9 @@ export async function smoke({ exe, keep }) {
 				if (child.exitCode !== null || child.signalCode !== null) throw new Error(`App exited during startup (${child.exitCode ?? child.signalCode})`);
 				try {
 					if (!await get(ports[0], "/api/health", true)) return "health is not desktop mode";
-					if (!await get(ports[0], "/terminal/")) return "terminal route is not ready";
+					if (await get(ports[0], "/terminal/")) return "terminal route is open without sign-in";
+					if (process.platform === "darwin" && await portOpen(ports[1])) return "ttyd is listening on a TCP port";
+					if (!await get(ports[0], "/terminal/", false, await localCookie(ports[0], safePath(home, ".agent-steward")))) return "terminal route is not ready";
 					const command = await readFile(safePath(home, ".local", "bin", process.platform === "win32" ? "steward.cmd" : "steward"), "utf8");
 					const node = join(dirname(exe), process.platform === "win32" ? "node.exe" : "node");
 					const quotedNode = process.platform === "win32" ? node : node.replace(/["\\$`]/g, "\\$&");
@@ -219,11 +234,15 @@ export async function smoke({ exe, keep }) {
 			}, () => interrupted);
 			console.log(`PASS: ${round} startup, health, terminal, command, and bundled processes`);
 			await kill(child.pid, round === "normal" ? "SIGTERM" : "SIGKILL");
+			// herdr 會在 App 結束後繼續跑(裡面的 agent 才不會中斷),這裡檢查其他程序都結束,再關掉測試用的 herdr
+			const isHerdr = (entry) => /^herdr(\.exe)?$/i.test(basename(entry.exe));
 			await waitFor(`${round} shutdown`, round === "normal" ? 15_000 : 20_000, async () => {
-				const entries = await processes(appRoot, options);
+				const entries = (await processes(appRoot, options)).filter((entry) => !isHerdr(entry));
 				const openPorts = (await Promise.all(ports.map(portOpen))).some(Boolean);
 				return (child.exitCode !== null || child.signalCode !== null) && !entries.length && !openPorts ? true : `processes=${JSON.stringify(entries)}, portsOpen=${openPorts}`;
 			}, () => interrupted);
+			for (const entry of (await processes(appRoot, options)).filter(isHerdr)) await kill(entry.pid, "SIGTERM");
+			await waitFor(`${round} herdr shutdown`, 10_000, async () => !(await processes(appRoot, options)).length, () => interrupted);
 			console.log(`PASS: ${round} shutdown, no App processes or listening ports`);
 		}
 	} catch (error) {

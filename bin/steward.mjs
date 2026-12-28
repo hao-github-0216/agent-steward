@@ -17,7 +17,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const BASE = process.env.STEWARD_URL ?? `http://127.0.0.1:${process.env.STEWARD_PORT ?? 8791}`;
+const DATA_DIR = process.env.STEWARD_DATA_DIR ?? join(homedir(), ".agent-steward");
+let savedPort;
+try { savedPort = JSON.parse(readFileSync(join(DATA_DIR, "settings.json"), "utf8")).server?.port; } catch { /* 沒有可讀的設定時使用預設埠 */ }
+const BASE = process.env.STEWARD_URL ?? `http://127.0.0.1:${process.env.STEWARD_PORT ?? savedPort ?? 8791}`;
 const args = process.argv.slice(2);
 const cmd = args.shift();
 
@@ -32,7 +35,7 @@ function flag(name, fallback) {
 async function api(path, init = {}, timeoutMs = 300_000) {
 	const headers = { "content-type": "application/json", ...init.headers };
 	try { headers["X-Steward-Local"] = readFileSync(join(process.env.STEWARD_DATA_DIR ?? join(homedir(), ".agent-steward"), "local-token"), "utf8").trim(); } catch { /* 舊版管家還沒有權杖 */ }
-	const res = await fetch(BASE + path, { ...init, signal: AbortSignal.timeout(timeoutMs), headers });
+	const res = await fetch(new URL(path, BASE).href, { ...init, signal: AbortSignal.timeout(timeoutMs), headers });
 	const text = await res.text();
 	if (!res.ok) throw new Error(`${res.status} ${text.slice(0, 300)}`);
 	return text;
@@ -210,13 +213,18 @@ async function main() {
 			break;
 		}
 		case "board": {
-			const url = BASE.replace("127.0.0.1", "localhost") + "/";
+			const url = new URL(BASE);
+			if (url.hostname === "127.0.0.1") url.hostname = "localhost";
+			const plain = url.href;
+			const { ticket } = JSON.parse(await post("/api/auth/ticket", {}, 5000));
+			if (ticket) url.hash = `${url.hash.slice(1)}${url.hash ? "&" : ""}ticket=${ticket}`;
+			let opened = false;
 			try {
-				execFileSync("open", [url]);
-			} catch {
-				/* 非 macOS */
-			}
-			process.stdout.write(url + "\n");
+				const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "rundll32.exe" : "xdg-open";
+				execFileSync(command, [...(process.platform === "win32" ? ["url.dll,FileProtocolHandler"] : []), url.href], { stdio: "ignore", timeout: 5000 });
+				opened = true;
+			} catch { /* 無法開啟時才印出一次性登入網址 */ }
+			process.stdout.write((opened ? plain : url.href) + "\n");
 			break;
 		}
 		case "branch":

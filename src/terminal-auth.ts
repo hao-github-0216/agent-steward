@@ -26,7 +26,7 @@ export const COOKIE = "steward_session";
 
 type Session = {
 	who: string;
-	how: "password" | "passkey" | "device" | "pairing";
+	how: "password" | "passkey" | "device" | "pairing" | "local";
 	device: string;
 	ua: string;
 	createdAt: number;
@@ -87,14 +87,43 @@ let setupCode: string | undefined;
 if (!hasPassword()) {
 	setupCode = String(randomInt(100_000_000)).padStart(8, "0");
 	writePrivate(SETUP_FILE, setupCode + "\n");
-	console.log(tr("首次設定碼:{code}", { code: setupCode }));
+	console.log(tr("首次設定碼:已存入 {path}", { path: SETUP_FILE }));
 }
 export function hasSetupCode(code: string): boolean {
 	return !!setupCode && sameToken(code, setupCode);
 }
-/** 尚未設定密碼時回傳首次設定碼,給本機網頁自動帶入;其他情況回 undefined。 */
-export function currentSetupCode(): string | undefined {
-	return hasPassword() ? undefined : setupCode;
+// 本機票券只留雜湊,六十秒內兌換一次。
+const localTickets = new Map<string, number>();
+const ticketId = (ticket: string) => createHash("sha256").update(ticket).digest("hex");
+function pruneTickets(): void {
+	const now = Date.now();
+	for (const [id, until] of localTickets) if (until <= now) localTickets.delete(id);
+}
+export function issueLocalTicket(req: IncomingMessage): { ok: true; ticket: string | null } | AuthFailure {
+	if (!isPureLocal(req) || (!hasLocalToken(req) && !hasDesktopToken(req))) return { ok: false, status: 403, error: tr("需要有效的本機權杖或桌面權杖") };
+	if (hasPassword()) return { ok: true, ticket: null };
+	pruneTickets();
+	const ticket = randomBytes(32).toString("hex");
+	localTickets.set(ticketId(ticket), Date.now() + 60_000);
+	return { ok: true, ticket };
+}
+export function redeemLocalTicket(req: IncomingMessage, proof: { ticket?: string; setupCode?: string }): { ok: true; cookie: string } | AuthFailure {
+	if (!isPureLocal(req)) return { ok: false, status: 403, error: tr("本機登入只接受這台電腦的直接連線") };
+	if (hasPassword()) return { ok: false, status: 403, error: tr("本機登入只在尚未設定管理密碼時可用") };
+	const failed: AuthFailure = { ok: false, status: 401, error: tr("票券或設定碼不正確或已失效,請重新開啟專案管家") };
+	// 票券夠長,猜不到,所以不計失敗次數:別的帳號亂試設定碼時,本人仍能用票券登入
+	if (proof.ticket) {
+		pruneTickets();
+		if (!/^[a-f0-9]{64}$/.test(proof.ticket) || !localTickets.delete(ticketId(proof.ticket))) return failed;
+	} else {
+		const denied = passwordAllowed(req);
+		if (denied) return denied;
+		if (!hasSetupCode(proof.setupCode ?? "")) {
+			recordFailure(req);
+			return failed;
+		}
+	}
+	return { ok: true, cookie: sessionCookie(req, createSession(req, "local")) };
 }
 function hashPassword(pw: string): string {
 	const salt = randomBytes(16);
@@ -113,6 +142,7 @@ export function setPassword(current: string, next: string): { ok: true } | { ok:
 	if (hasPassword() && !checkPassword(current)) return { ok: false, error: tr("目前的密碼不對") };
 	updateSettings({ access: { passwordHash: hashPassword(next) } });
 	sessions.clear(); // 改密碼後所有裝置都要重新登入。
+	localTickets.clear();
 	saveSessions();
 	setupCode = undefined;
 	rmSync(SETUP_FILE, { force: true });
@@ -127,7 +157,7 @@ const sessionId = (token: string) => createHash("sha256").update(token).digest("
 const expired = (s: Session, now: number) => s.until <= now || s.lastUsedAt + IDLE_MS <= now;
 export function sessionLive(id: string): boolean {
 	const s = sessions.get(id);
-	return !!s && !expired(s, Date.now());
+	return !!s && !expired(s, Date.now()) && (s.how !== "local" || !hasPassword());
 }
 try {
 	if (existsSync(SESS_FILE)) {
@@ -135,7 +165,7 @@ try {
 		for (const [id, s] of Object.entries<Session>(JSON.parse(readFileSync(SESS_FILE, "utf8")))) {
 			if (!/^[a-f0-9]{64}$/.test(id) || !s || !Number.isFinite(s.createdAt) || !Number.isFinite(s.lastUsedAt)
 				|| !Number.isFinite(s.until) || !Number.isFinite(s.unlockedUntil) || expired(s, Date.now())
-				|| !["password", "passkey", "device", "pairing"].includes(s.how) || typeof s.who !== "string" || typeof s.device !== "string" || typeof s.ua !== "string") {
+				|| !["password", "passkey", "device", "pairing", "local"].includes(s.how) || (s.how === "local" && hasPassword()) || typeof s.who !== "string" || typeof s.device !== "string" || typeof s.ua !== "string") {
 				dropped = true;
 				continue;
 			}
@@ -161,6 +191,7 @@ function sessionFor(req: IncomingMessage): { id: string; value: Session } | unde
 	const id = sessionId(token);
 	const s = sessions.get(id);
 	if (!s) return;
+	if (s.how === "local" && (hasPassword() || !isPureLocal(req))) return;
 	if (expired(s, Date.now())) {
 		sessions.delete(id);
 		saveSessions(false);
@@ -324,13 +355,12 @@ export async function authorize(req: IncomingMessage, opts: { active?: boolean }
 	const s = sessionFor(req);
 	if (s) {
 		const now = Date.now();
-		const unlocked = s.value.unlockedUntil > now;
+		const unlocked = s.value.how === "local" || s.value.unlockedUntil > now;
 		if (unlocked && opts.active !== false && header(req, "x-steward-active") === "1") s.value.unlockedUntil = now + UNLOCK_MS;
 		saveSessions(false);
 		return { ok: true, user: s.value.who, how: s.value.how, unlocked, session: s.id };
 	}
 	if (!hasPassword()) {
-		if (isPureLocal(req)) return { ok: true, user: "local", how: "local", unlocked: true };
 		return { ok: false, status: 403, reason: tr("還沒設定管理密碼:請在這台電腦上打開專案管家,到「設定 → 存取」設定密碼"), login: false };
 	}
 	return { ok: false, status: 401, reason: tr("請先登入"), login: true };

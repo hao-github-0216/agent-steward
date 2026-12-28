@@ -103,8 +103,10 @@ test("herdr server 中途被關掉:建立專案時重新開起來", noShebang, a
 	const folder = join(s.home, "demo");
 	mkdirSync(folder);
 	const base = `http://127.0.0.1:${s.port}`;
+	const { localSession } = await import("./helpers/local-session.mjs");
+	const cookie = await localSession(base, s.data);
 	const response = await fetch(`${base}/api/projects/create`, { method: "POST", body: JSON.stringify({ path: folder }),
-		headers: { origin: base, "content-type": "application/json", "x-steward-local": readFileSync(join(s.data, "local-token"), "utf8").trim() } });
+		headers: { origin: base, cookie, "content-type": "application/json", "x-steward-local": readFileSync(join(s.data, "local-token"), "utf8").trim() } });
 	const body = await response.json();
 	assert.equal(response.status, 200, JSON.stringify(body));
 	assert.equal(body.project.spaceId, "w1");

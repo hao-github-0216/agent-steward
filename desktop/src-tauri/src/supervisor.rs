@@ -12,11 +12,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{HashSet, VecDeque},
+    env,
+    ffi::OsStr,
     fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::PathBuf,
-    process::{Child, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         atomic::Ordering,
         mpsc::{self, Receiver, Sender},
@@ -372,21 +374,83 @@ pub fn request(
     token: Option<&str>,
     body: Option<&str>,
 ) -> io::Result<HttpReply> {
+    request_before(port, method, path, token, body, None)
+}
+
+pub fn request_with_timeout(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+    timeout: Duration,
+) -> io::Result<HttpReply> {
+    request_before(
+        port,
+        method,
+        path,
+        token,
+        body,
+        Some(Instant::now() + timeout),
+    )
+}
+
+fn request_timeout(deadline: Option<Instant>, limit: Duration) -> io::Result<Duration> {
+    let timeout = deadline
+        .map(|deadline| {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(limit)
+        })
+        .unwrap_or(limit);
+    if timeout.is_zero() {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "HTTP request timed out",
+        ))
+    } else {
+        Ok(timeout)
+    }
+}
+
+fn request_before(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+    deadline: Option<Instant>,
+) -> io::Result<HttpReply> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     // 連線失敗(沒有程式在聽)和連上後回應不對分開回報:連線失敗一律標成 NotConnected。
     // Windows 連到沒人聽的本機連接埠時會先重試約 2 秒才回「拒絕」,0.5 秒內看到的是逾時。
-    let mut socket = TcpStream::connect_timeout(&address, Duration::from_millis(500))
-        .map_err(|error| io::Error::new(io::ErrorKind::NotConnected, error))?;
-    socket.set_read_timeout(Some(Duration::from_secs(1)))?;
-    socket.set_write_timeout(Some(Duration::from_secs(1)))?;
+    let mut socket = TcpStream::connect_timeout(
+        &address,
+        request_timeout(deadline, Duration::from_millis(500))?,
+    )
+    .map_err(|error| io::Error::new(io::ErrorKind::NotConnected, error))?;
+    socket.set_write_timeout(Some(request_timeout(deadline, Duration::from_secs(1))?))?;
     let body = body.unwrap_or("");
     let mut headers = format!("{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", body.len());
     if let Some(token) = token {
         headers.push_str(&format!("x-steward-desktop: {token}\r\n"));
     }
     socket.write_all(format!("{headers}\r\n{body}").as_bytes())?;
-    let mut response = String::new();
-    socket.take(256 * 1024).read_to_string(&mut response)?;
+    let mut socket = socket.take(256 * 1024);
+    let mut bytes = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        socket
+            .get_ref()
+            .set_read_timeout(Some(request_timeout(deadline, Duration::from_secs(1))?))?;
+        let count = socket.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buffer[..count]);
+    }
+    let response = String::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let (headers, body) = response
         .split_once("\r\n\r\n")
         .ok_or_else(|| io::Error::other("not an HTTP response"))?;
@@ -427,6 +491,149 @@ fn port_open(port: u16) -> bool {
         Duration::from_millis(300),
     )
     .is_ok()
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct PortSelection {
+    port: u16,
+    terminal_port: u16,
+    changed: bool,
+    conflict: Option<u16>,
+}
+
+fn parse_ports_output(output: &[u8]) -> io::Result<PortSelection> {
+    let selection: PortSelection = serde_json::from_slice(output)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid ports.ts output"))?;
+    if selection.port == 0
+        || selection.terminal_port == 0
+        || selection.conflict == Some(0)
+        || (selection.changed && selection.conflict.is_some())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid ports.ts selection",
+        ));
+    }
+    Ok(selection)
+}
+
+fn ports_command(
+    paths: &Paths,
+    token: &str,
+    external_port: Option<&OsStr>,
+    external_terminal_port: Option<&OsStr>,
+) -> Option<Command> {
+    if external_port.is_some() || external_terminal_port.is_some() {
+        return None;
+    }
+    let mut command = paths.node_command("ports.ts", token);
+    command
+        .env_remove("STEWARD_PORT")
+        .env_remove("STEWARD_TERMINAL_PORT");
+    Some(command)
+}
+
+fn run_ports_command(mut command: Command, timeout: Duration) -> io::Result<PortSelection> {
+    let deadline = Instant::now() + timeout;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let result = stdout
+            .take(64 * 1024)
+            .read_to_end(&mut output)
+            .map(|_| output);
+        let _ = tx.send(result);
+    });
+    let result = (|| loop {
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                return Err(io::Error::other("ports.ts exited unsuccessfully"));
+            }
+            let output = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "ports.ts output timed out")
+                })??;
+            return parse_ports_output(&output);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "ports.ts exceeded its timeout",
+            ));
+        }
+        thread::sleep(remaining.min(Duration::from_millis(20)));
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    result
+}
+
+fn resolve_account_ports(desktop: &Desktop) -> Option<u16> {
+    let external_port = env::var_os("STEWARD_PORT");
+    let external_terminal_port = env::var_os("STEWARD_TERMINAL_PORT");
+    let command = ports_command(
+        &desktop.paths,
+        &desktop.token,
+        external_port.as_deref(),
+        external_terminal_port.as_deref(),
+    )?;
+    if !(port_open(desktop.paths.port())
+        || cfg!(windows) && port_open(desktop.paths.terminal_port()))
+    {
+        return None;
+    }
+    match run_ports_command(command, Duration::from_secs(15)) {
+        Ok(selection) => {
+            if let Some(port) = selection.conflict {
+                return Some(port);
+            }
+            // 自動換埠或使用者改過設定檔,都改用設定檔裡的埠
+            if selection.port != desktop.paths.port()
+                || selection.terminal_port != desktop.paths.terminal_port()
+            {
+                desktop
+                    .paths
+                    .update_ports(selection.port, selection.terminal_port);
+                desktop.log.write(
+                    "desktop.log",
+                    &format!(
+                        "ports changed to {} / {}",
+                        selection.port, selection.terminal_port
+                    ),
+                );
+            }
+        }
+        Err(error) => desktop.log.write(
+            "desktop.log",
+            &format!("ports.ts: {error}; keeping current ports"),
+        ),
+    }
+    None
+}
+
+fn preflight_conflict(paths: &Paths) -> Option<u16> {
+    occupied_port(paths, health(paths.port()))
+}
+
+fn occupied_port(paths: &Paths, main_health: Health) -> Option<u16> {
+    if main_health != Health::Absent {
+        Some(paths.port())
+    } else if cfg!(windows) && port_open(paths.terminal_port()) {
+        Some(paths.terminal_port())
+    } else {
+        None
+    }
 }
 
 fn run_setup(desktop: &Desktop) -> bool {
@@ -601,13 +808,29 @@ fn occupied(
     services: &mut [Service],
     port: u16,
     shown: &mut HashSet<u16>,
+    other_account: bool,
 ) {
     stop_services(services, desktop);
-    set_status(app, desktop, Status::Occupied(port));
+    set_status(
+        app,
+        desktop,
+        if other_account {
+            Status::OccupiedByOtherAccount(port)
+        } else {
+            Status::Occupied(port)
+        },
+    );
     if shown.insert(port) {
         let lang = desktop.view.lock().unwrap().lang;
         app.dialog()
-            .message(lang.port("occupied_detail", port))
+            .message(lang.port(
+                if other_account {
+                    "occupied_other_detail"
+                } else {
+                    "occupied_detail"
+                },
+                port,
+            ))
             .title(lang.text("name"))
             .kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::OkCustom(lang.text("ok").into()))
@@ -721,6 +944,7 @@ pub fn start(
                 return;
             }
         }
+        let mut account_conflict = resolve_account_ports(&desktop);
         let setup_ok = run_setup(&desktop);
         desktop.view.lock().unwrap().setup_failed = !setup_ok;
         updater::check_herdr_version(&app, &desktop);
@@ -765,6 +989,7 @@ pub fn start(
                             }
                             update_paused = false;
                             blocked = false;
+                            account_conflict = resolve_account_ports(&desktop);
                             preflight = true;
                             next_health = Instant::now();
                             last_healthy = Instant::now();
@@ -787,6 +1012,7 @@ pub fn start(
                             service.reset();
                         }
                         blocked = false;
+                        account_conflict = resolve_account_ports(&desktop);
                         preflight = true;
                         next_health = Instant::now();
                         last_healthy = Instant::now();
@@ -798,7 +1024,7 @@ pub fn start(
                             let body = serde_json::json!({"settings":{"desktop":{"autostart":on}}})
                                 .to_string();
                             if !request(
-                                desktop.paths.port,
+                                desktop.paths.port(),
                                 "PUT",
                                 "/api/settings",
                                 Some(&desktop.token),
@@ -824,15 +1050,19 @@ pub fn start(
             }
             if preflight && !update_paused {
                 preflight = false;
-                let conflict = if health(desktop.paths.port) != Health::Absent {
-                    Some(desktop.paths.port)
-                } else if port_open(desktop.paths.terminal_port) {
-                    Some(desktop.paths.terminal_port)
-                } else {
-                    None
-                };
+                let other_account = account_conflict.is_some();
+                let conflict = account_conflict
+                    .take()
+                    .or_else(|| preflight_conflict(&desktop.paths));
                 if let Some(port) = conflict {
-                    occupied(&app, &desktop, &mut services, port, &mut shown);
+                    occupied(
+                        &app,
+                        &desktop,
+                        &mut services,
+                        port,
+                        &mut shown,
+                        other_account,
+                    );
                     blocked = true;
                 }
             }
@@ -846,7 +1076,7 @@ pub fn start(
                 }
                 if Instant::now() >= next_health {
                     next_health = Instant::now() + Duration::from_secs(5);
-                    match health(desktop.paths.port) {
+                    match health(desktop.paths.port()) {
                         Health::Desktop => {
                             last_healthy = Instant::now();
                             if services
@@ -868,8 +1098,9 @@ pub fn start(
                                 &app,
                                 &desktop,
                                 &mut services,
-                                desktop.paths.port,
+                                desktop.paths.port(),
                                 &mut shown,
+                                false,
                             );
                             blocked = true;
                         }
@@ -920,6 +1151,181 @@ mod tests {
         });
         port
     }
+    #[test]
+    fn ports_output_parses_unchanged_and_changed_selections() {
+        for changed in [false, true] {
+            let output = serde_json::json!({
+                "port": 40001, "terminalPort": 40002, "changed": changed, "conflict": null
+            })
+            .to_string();
+            assert_eq!(
+                parse_ports_output(output.as_bytes()).unwrap(),
+                PortSelection {
+                    port: 40001,
+                    terminal_port: 40002,
+                    changed,
+                    conflict: None,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn ports_output_preserves_another_accounts_conflict() {
+        let output = br#"{"port":40001,"terminalPort":40002,"changed":false,"conflict":40001}"#;
+        assert_eq!(
+            parse_ports_output(output).unwrap(),
+            PortSelection {
+                port: 40001,
+                terminal_port: 40002,
+                changed: false,
+                conflict: Some(40001),
+            }
+        );
+    }
+
+    #[test]
+    fn ports_output_rejects_broken_incomplete_and_invalid_selections() {
+        for output in [
+            "",
+            "not-json",
+            "{}",
+            r#"{"port":40001,"terminalPort":40002,"changed":"yes","conflict":null}"#,
+            r#"{"port":0,"terminalPort":40002,"changed":false,"conflict":null}"#,
+            r#"{"port":40001,"terminalPort":65536,"changed":false,"conflict":null}"#,
+            r#"{"port":40001,"terminalPort":40002,"changed":false,"conflict":0}"#,
+            r#"{"port":40001,"terminalPort":40002,"changed":true,"conflict":40001}"#,
+            "log before JSON\n{\"port\":40001}",
+            r#"{"port":40001,"terminalPort":40002,"changed":false,"conflict":null} {}"#,
+        ] {
+            assert!(parse_ports_output(output.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn ports_command_is_not_created_when_either_external_variable_exists() {
+        let paths = crate::paths::test_paths(40001, 40002);
+        for value in [OsStr::new("40003"), OsStr::new(""), OsStr::new("invalid")] {
+            assert!(ports_command(&paths, "", Some(value), None).is_none());
+            assert!(ports_command(&paths, "", None, Some(value)).is_none());
+            assert!(ports_command(&paths, "", Some(value), Some(value)).is_none());
+        }
+    }
+
+    #[test]
+    fn ports_command_removes_only_the_apps_port_overrides() {
+        let paths = crate::paths::test_paths(40001, 40002);
+        let command = ports_command(&paths, "", None, None).unwrap();
+        assert_eq!(command.get_program(), paths.node.as_os_str());
+        let args = command.get_args().collect::<Vec<_>>();
+        assert_eq!(args[0], "--experimental-strip-types");
+        assert_eq!(args[1], "--no-warnings");
+        assert_eq!(args[2], paths.app.join("src/ports.ts").as_os_str());
+        for key in ["STEWARD_PORT", "STEWARD_TERMINAL_PORT"] {
+            assert_eq!(
+                command.get_envs().find(|(name, _)| *name == key).unwrap().1,
+                None
+            );
+        }
+        assert_eq!(
+            command
+                .get_envs()
+                .find(|(name, _)| *name == "STEWARD_DATA_DIR")
+                .unwrap()
+                .1,
+            Some(paths.data.as_os_str())
+        );
+    }
+
+    fn output_command(output: &str) -> Command {
+        if cfg!(windows) {
+            let mut command = quiet_command("cmd.exe");
+            command.args(["/D", "/C", &format!("echo {output}")]);
+            command
+        } else {
+            let mut command = quiet_command("sh");
+            command.args(["-c", "printf '%s\\n' \"$1\"", "ports-fixture", output]);
+            command
+        }
+    }
+
+    #[test]
+    fn ports_process_captures_and_parses_real_child_stdout() {
+        let command =
+            output_command(r#"{"port":40003,"terminalPort":40004,"changed":true,"conflict":null}"#);
+        assert_eq!(
+            run_ports_command(command, Duration::from_secs(5)).unwrap(),
+            PortSelection {
+                port: 40003,
+                terminal_port: 40004,
+                changed: true,
+                conflict: None,
+            }
+        );
+        assert!(run_ports_command(output_command("broken"), Duration::from_secs(5)).is_err());
+    }
+
+    #[test]
+    fn ports_process_failure_keeps_the_current_selection() {
+        let mut command = quiet_command(if cfg!(windows) { "cmd.exe" } else { "sh" });
+        if cfg!(windows) {
+            command.args(["/D", "/C", "exit /b 1"]);
+        } else {
+            command.args(["-c", "exit 1"]);
+        }
+        assert!(run_ports_command(command, Duration::from_secs(5)).is_err());
+    }
+
+    #[test]
+    fn ports_process_timeout_stops_and_reaps_the_child() {
+        let mut command = quiet_command(if cfg!(windows) {
+            "powershell.exe"
+        } else {
+            "sh"
+        });
+        if cfg!(windows) {
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 30",
+            ]);
+        } else {
+            command.args(["-c", "exec sleep 30"]);
+        }
+        let started = Instant::now();
+        let error = run_ports_command(command, Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn preflight_ignores_the_terminal_tcp_port_outside_windows() {
+        let terminal = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let main_port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let terminal_port = terminal.local_addr().unwrap().port();
+        let paths = crate::paths::test_paths(main_port, terminal_port);
+        assert_eq!(
+            occupied_port(&paths, Health::Absent),
+            if cfg!(windows) {
+                Some(terminal_port)
+            } else {
+                None
+            }
+        );
+    }
+
+    #[test]
+    fn preflight_checks_the_main_port_with_a_real_http_request() {
+        let port = serve_once("HTTP/1.0 200 OK\r\n\r\n{\"ok\":true,\"mode\":\"service\"}");
+        let paths = crate::paths::test_paths(port, 40002);
+        assert_eq!(preflight_conflict(&paths), Some(port));
+    }
+
     #[test]
     fn health_is_absent_when_nothing_listens() {
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
