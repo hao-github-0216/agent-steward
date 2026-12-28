@@ -423,7 +423,11 @@ jobs:
             if ($removed.ExitCode -ne 0) { throw "Uninstaller failed: $($removed.ExitCode)" }
             $deadline = (Get-Date).AddSeconds(20)
             while ((Test-Path $installDir) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
-            if (Test-Path $installDir) { throw "Installation directory remains: $installDir" }
+            if (Test-Path $installDir) {
+              Get-ChildItem $installDir -Recurse -Force | Select-Object -First 40 -ExpandProperty FullName
+              Get-CimInstance Win32_Process | Where-Object { "$($_.ExecutablePath) $($_.CommandLine)" -match 'steward|herdr' } | Format-List ProcessId,ParentProcessId,Name,CommandLine
+              throw "Installation directory remains: $installDir"
+            }
           }
       - uses: actions/upload-artifact@v4
         with:

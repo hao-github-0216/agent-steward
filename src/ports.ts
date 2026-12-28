@@ -133,13 +133,36 @@ async function linuxOwner(port: number, deps: Dependencies): Promise<PortOwner> 
   return await deps.connect(port) ? 'unknown' : 'free';
 }
 
+/** Windows:真的占一下這個埠,占得到就是空的。連到沒人聽的埠要等約 2 秒才會被拒絕,所以不用連線判斷。 */
+function cannotBind(port: number): Promise<boolean> {
+  return new Promise(resolve => {
+    const server = net.createServer();
+    server.once('error', () => resolve(true));
+    server.listen({ port, host: '127.0.0.1', exclusive: true }, () => server.close(() => resolve(false)));
+  });
+}
+
+/** 從 netstat -ano 找出正在聽這個埠的程序。狀態欄的文字會隨系統語言改變,所以改看遠端埠是不是 0。 */
+function listeningPids(output: string, port: number): number[] {
+  const pids = new Set<number>();
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*TCP\s+\S+:(\d+)\s+\S+:(\d+)\s.*?(\d+)\s*$/.exec(line);
+    if (match && Number(match[1]) === port && match[2] === '0') pids.add(Number(match[3]));
+  }
+  return [...pids];
+}
+
 async function windowsOwner(port: number, deps: Dependencies): Promise<PortOwner> {
+  // PowerShell 啟動要好幾秒,所以先用 netstat 找程序,有人在聽才查是哪個帳號
+  const listening = await deps.execFile('netstat.exe', ['-ano']);
+  const pids = listeningPids(listening.stdout, port);
+  if (!pids.length) return await deps.connect(port) ? 'unknown' : 'free';
   const script = `
 $ErrorActionPreference = 'Stop'
 $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$owners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -eq ${port} } | ForEach-Object {
+$owners = @(${pids.join(', ')} | ForEach-Object {
   try {
-    $process = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = " + $_.OwningProcess)
+    $process = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = " + $_)
     if ($null -eq $process) { [PSCustomObject]@{ returnValue = $null; sid = $null } }
     else {
       $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid
@@ -153,7 +176,7 @@ $owners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -eq
   if (result.stderr?.trim()) return 'unknown';
   const response: unknown = JSON.parse(result.stdout.replace(/^\uFEFF/, '').trim());
   if (!isObject(response) || !Array.isArray(response.owners)) return 'unknown';
-  if (!response.owners.length) return await deps.connect(port) ? 'unknown' : 'free';
+  if (!response.owners.length) return 'unknown';
   let unknown = false;
   for (const owner of response.owners) {
     if (!isObject(owner)) { unknown = true; continue; }
@@ -205,12 +228,13 @@ async function saveSettings(file: string, settings: JsonObject): Promise<void> {
 
 export async function resolvePorts(options: ResolvePortsOptions = {}): Promise<PortsResult> {
   const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
   const deps: Dependencies = {
-    platform: options.platform ?? process.platform,
+    platform,
     uid: options.uid ?? process.getuid?.(),
     readFile: options.readFile ?? ((file, encoding) => readFile(file, encoding)),
-    execFile: options.execFile ?? ((file, args) => runFile(file, args, { timeout: 5000, encoding: 'utf8' })),
-    connect: options.connect ?? canConnect,
+    execFile: options.execFile ?? ((file, args) => runFile(file, args, { timeout: platform === 'win32' ? 12_000 : 5000, encoding: 'utf8', windowsHide: true })),
+    connect: options.connect ?? (platform === 'win32' ? cannotBind : canConnect),
   };
   const directory = env.STEWARD_DATA_DIR || path.join((options.homedir ?? homedir)(), '.agent-steward');
   const file = path.join(directory, 'settings.json');

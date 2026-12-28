@@ -70,7 +70,7 @@ test('other: replace both ports with the first consecutive free pair', async t =
   assert.deepEqual(JSON.parse(await readFile(f.settingsPath, 'utf8')), {
     ...original, server: { ...original.server, port: 8803, terminalPort: 8804 },
   });
-  assert.equal((await stat(f.settingsPath)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal((await stat(f.settingsPath)).mode & 0o777, 0o600);
   assert.deepEqual(await readdir(f.data), ['settings.json']);
 });
 
@@ -131,7 +131,7 @@ test('missing settings is created atomically when replacement is required', asyn
   const f = await fixture(t, null);
   assert.equal((await resolvePorts({ ...f.options, getOwner: async p => p === 8791 ? 'other' : 'free' })).changed, true);
   assert.deepEqual(JSON.parse(await readFile(f.settingsPath, 'utf8')), { server: { port: 8801, terminalPort: 8802 } });
-  assert.equal((await stat(f.settingsPath)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal((await stat(f.settingsPath)).mode & 0o777, 0o600);
 });
 
 for (const [name, exec, connected, expected] of [
@@ -192,6 +192,13 @@ for (const [name, tcp, tcp6, connected, expected] of [
   });
 }
 
+function netstat(ports) {
+  return ['', 'Active Connections', '', '  Proto  Local Address          Foreign Address        State           PID',
+    // 同一個埠的已建立連線與 UDP 不能算成有人在聽
+    '  TCP    127.0.0.1:8791         127.0.0.1:50000        ESTABLISHED     999', '  UDP    0.0.0.0:8791           *:*                                    998',
+    ...ports.flatMap(port => [`  TCP    127.0.0.1:${port}         0.0.0.0:0              ABHÖREN         4321`, `  TCP    [::1]:${port}             [::]:0                 ABHÖREN         4321`]), ''].join('\r\n');
+}
+
 for (const [name, response, connected, expected] of [
   ['mine', { currentSid: 'S-1-me', owners: [{ returnValue: 0, sid: 'S-1-me' }] }, true, null],
   ['other SID', { currentSid: 'S-1-me', owners: [{ returnValue: 0, sid: 'S-1-them' }] }, true, 8791],
@@ -208,9 +215,10 @@ for (const [name, response, connected, expected] of [
     const result = await resolvePorts({
       ...f.options, platform: 'win32',
       execFile: async (file, args) => {
+        if (file === 'netstat.exe') return { stdout: netstat(name === 'free' || name.startsWith('unknown no owner') ? [] : [8791, 8792]) };
         assert.equal(file, 'powershell.exe');
         assert.deepEqual(args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
-        assert.match(args[3], /Get-NetTCPConnection/);
+        assert.match(args[3], /@\(4321 \|/, 'only the listening process is inspected, once');
         assert.match(args[3], /Win32_Process/);
         assert.match(args[3], /GetOwnerSid/);
         assert.match(args[3], /WindowsIdentity/);
@@ -236,9 +244,9 @@ for (const platform of ['darwin', 'linux', 'win32']) {
       },
       execFile: async (file, args) => {
         if (platform === 'darwin') throw lsofError();
+        if (file === 'netstat.exe') return { stdout: netstat([8791, 8792]) };
         assert.equal(file, 'powershell.exe');
-        const isOriginal = /LocalPort -eq 879[12]/.test(args[3]);
-        return { stdout: JSON.stringify({ currentSid: 'S-1-me', owners: isOriginal ? [{ returnValue: 2 }] : [] }) };
+        return { stdout: JSON.stringify({ currentSid: 'S-1-me', owners: [{ returnValue: 2 }] }) };
       },
       connect: async port => { probes.push(port); return port === 8791; },
     });
@@ -369,6 +377,20 @@ test('real random TCP ports: current user is mine and closed socket is free', as
   });
   assert.deepEqual(result, { port: mine.port, terminalPort: free.port, changed: false, conflict: null });
   assert.deepEqual(probes, [free.port]);
+});
+
+test('real Windows: a port owned by another account is replaced within the App time limit', { skip: process.platform !== 'win32' && 'Windows only' }, async t => {
+  // 135 埠由系統服務帳號持有,每台 Windows 都有
+  const free = await listenRandom(t);
+  await new Promise((resolve, reject) => free.server.close(error => error ? reject(error) : resolve()));
+  const f = await fixture(t, { server: { port: 135, terminalPort: free.port, hosts: ['127.0.0.1'] } });
+  const started = Date.now();
+  const result = await resolvePorts(f.options);
+  assert.equal(result.changed, true);
+  assert.equal(result.conflict, null);
+  assert.ok(result.port >= 8801 && result.terminalPort === result.port + 1);
+  assert.equal(JSON.parse(await readFile(f.settingsPath, 'utf8')).server.port, result.port);
+  assert.ok(Date.now() - started < 15_000, 'the App waits at most 15 seconds');
 });
 
 test('real connection implementation on random closed TCP port is free', async t => {

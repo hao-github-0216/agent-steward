@@ -197,9 +197,9 @@ export async function smoke({ exe, keep }) {
 		await writeFile(safePath(home, ".agent-steward", "settings.json"), '{"desktop":{"autostart":false}}\n', { mode: 0o600 });
 		const existing = await processes(appRoot, options);
 		if (existing.length) throw new Error(`Refusing to test an App with existing processes: ${JSON.stringify(existing)}`);
-		const kill = async (pid, signal) => {
+		const kill = async (pid, signal, tree = false) => {
 			if (!(await processes(appRoot, options)).some((entry) => entry.pid === pid)) return;
-			if (process.platform === "win32") await exec("taskkill.exe", ["/PID", String(pid), "/F"], options);
+			if (process.platform === "win32") await exec("taskkill.exe", ["/PID", String(pid), ...(tree ? ["/T"] : []), "/F"], options);
 			else { try { process.kill(pid, signal); } catch (error) { if (error.code !== "ESRCH") throw error; } }
 		};
 		const rounds = process.platform === "darwin" ? ["normal", "forced"] : ["forced"];
@@ -241,7 +241,7 @@ export async function smoke({ exe, keep }) {
 				const openPorts = (await Promise.all(ports.map(portOpen))).some(Boolean);
 				return (child.exitCode !== null || child.signalCode !== null) && !entries.length && !openPorts ? true : `processes=${JSON.stringify(entries)}, portsOpen=${openPorts}`;
 			}, () => interrupted);
-			for (const entry of (await processes(appRoot, options)).filter(isHerdr)) await kill(entry.pid, "SIGTERM");
+			for (const entry of (await processes(appRoot, options)).filter(isHerdr)) await kill(entry.pid, "SIGTERM", true); // 連同窗格裡的 shell
 			await waitFor(`${round} herdr shutdown`, 10_000, async () => !(await processes(appRoot, options)).length, () => interrupted);
 			console.log(`PASS: ${round} shutdown, no App processes or listening ports`);
 		}
@@ -266,7 +266,7 @@ export async function smoke({ exe, keep }) {
 		process.off("SIGINT", onSignal);
 		process.off("SIGTERM", onSignal);
 		if (keep) console.log(`Smoke temporary HOME retained: ${home}`);
-		else await rm(home, { recursive: true, force: true });
+		else await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
 	}
 	return !failed;
 }
