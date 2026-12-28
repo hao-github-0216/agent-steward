@@ -1220,7 +1220,7 @@ mod tests {
         let args = command.get_args().collect::<Vec<_>>();
         assert_eq!(args[0], "--experimental-strip-types");
         assert_eq!(args[1], "--no-warnings");
-        assert_eq!(args[2], paths.app.join("src/ports.ts").as_os_str());
+        assert_eq!(args[2], paths.app.join("src").join("ports.ts").as_os_str());
         for key in ["STEWARD_PORT", "STEWARD_TERMINAL_PORT"] {
             assert_eq!(
                 command.get_envs().find(|(name, _)| *name == key).unwrap().1,
@@ -1238,11 +1238,16 @@ mod tests {
     }
 
     fn output_command(output: &str) -> Command {
-        if cfg!(windows) {
+        #[cfg(windows)]
+        {
+            // cmd 的 echo 會把跳脫用的反斜線一起印出來,所以原樣傳入
+            use std::os::windows::process::CommandExt;
             let mut command = quiet_command("cmd.exe");
-            command.args(["/D", "/C", &format!("echo {output}")]);
+            command.raw_arg(format!("/D /C echo {output}"));
             command
-        } else {
+        }
+        #[cfg(not(windows))]
+        {
             let mut command = quiet_command("sh");
             command.args(["-c", "printf '%s\\n' \"$1\"", "ports-fixture", output]);
             command

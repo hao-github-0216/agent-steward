@@ -32,7 +32,6 @@ async function freePort() {
 }
 async function fixture(t, { desktop = false, longPath = false, terminal = false, fakeTerminal = false, platform = process.platform } = {}) {
 	const home = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "steward-account-"));
-	t.after(() => rmSync(home, { recursive: true, force: true }));
 	const data = join(home, longPath ? "long-data-directory-".repeat(8) : "data");
 	mkdirSync(data, { recursive: true });
 	const port = await freePort();
@@ -54,9 +53,12 @@ async function fixture(t, { desktop = false, longPath = false, terminal = false,
 	f.request = (path, init = {}) => fetch(f.base + path, { ...init, signal: init.signal ?? AbortSignal.timeout(5000), headers: { connection: "close", ...init.headers } });
 	f.post = (path, body = {}, headers = {}) => f.request(path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 	f.start = (entry, ready) => new Promise((resolve, reject) => {
-		const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", entry)], { cwd: ROOT, env, stdio: [desktop ? "pipe" : "ignore", "pipe", "pipe"] });
+		// Windows 的 kill 是強制結束,終端機來不及收掉 ttyd;改成和桌面 App 一樣用關閉 stdin 通知它結束
+		const byStdin = process.platform === "win32" && entry === "terminal-runner.ts";
+		const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", join(ROOT, "src", entry)], { cwd: ROOT, env: byStdin ? { ...env, STEWARD_DESKTOP: "1" } : env, stdio: [desktop || byStdin ? "pipe" : "ignore", "pipe", "pipe"] });
 		const closed = new Promise((done) => child.once("close", done));
-		f.children.push({ child, closed });
+		const stop = () => { if (byStdin) child.stdin.end(); else child.kill("SIGTERM"); };
+		f.children.push({ child, closed, stop });
 		let output = "";
 		const timer = setTimeout(() => reject(new Error(`${entry} 未就緒`)), 15000);
 		const collect = (chunk) => { output += chunk; f.output += chunk; if (ready(output)) { clearTimeout(timer); resolve(child); } };
@@ -66,10 +68,13 @@ async function fixture(t, { desktop = false, longPath = false, terminal = false,
 		child.once("close", () => { clearTimeout(timer); reject(new Error(`${entry} 提前結束`)); });
 	});
 	t.after(async () => {
-		for (const { child, closed } of f.children.toReversed()) {
-			if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
-			try { await within(closed, 4500); } catch { child.kill("SIGKILL"); await within(closed, 2000); }
-		}
+		// 先關程式再刪資料夾:Windows 不能刪除使用中的檔案
+		try {
+			for (const { child, closed, stop } of f.children.toReversed()) {
+				if (child.exitCode === null && child.signalCode === null) stop();
+				try { await within(closed, 4500); } catch { child.kill("SIGKILL"); await within(closed, 2000); }
+			}
+		} finally { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 	});
 	await f.start("main.ts", (output) => output.includes(`[server] ${f.base}`));
 	f.token = readFileSync(join(data, "local-token"), "utf8").trim();
@@ -258,7 +263,7 @@ for (const longPath of [false, true]) test(`${TTYD ? "真 ttyd" : "ttyd fixture"
 	}));
 	assert.equal(echoed, true);
 	const terminal = f.children.at(-1);
-	terminal.child.kill("SIGTERM");
+	terminal.stop();
 	await within(terminal.closed);
 	assert.equal(existsSync(join(f.data, "run", "ttyd.json")), false);
 	if (f.endpoint.socket) assert.equal(existsSync(f.endpoint.socket), false);
@@ -280,7 +285,7 @@ test("Windows 轉接依每次啟動的秘密標頭連線,偽造固定標頭無�
 	assert.equal((await f.request("/terminal/", { headers: { cookie, "x-steward-user": "forged", "x-steward-custom": "forged" } })).status, 200);
 	assert.equal(await upgrade(f, { cookie, origin: f.base, "x-steward-user": "forged", "x-steward-custom": "forged" }), 101);
 	const before = f.endpoint.header, terminal = f.children.at(-1);
-	terminal.child.kill("SIGTERM");
+	terminal.stop();
 	await within(terminal.closed);
 	await f.start("terminal-runner.ts", (output) => /Listening on|Listening at/.test(output));
 	const next = JSON.parse(readFileSync(join(f.data, "run", "ttyd.json"), "utf8"));
@@ -296,7 +301,7 @@ test("沒有 ttyd 時的隔離替身仍由真 terminal-runner 啟動及寫入連
 });
 
 test("前端先移除票券並保留 query/hash,其他 API 等兌換完成才送出", async () => {
-	const html = readFileSync(join(ROOT, "web", "index.html"), "utf8");
+	const html = readFileSync(join(ROOT, "web", "index.html"), "utf8").replaceAll("\r\n", "\n");
 	let release, redeem, historyUrl, fetched = 0;
 	const pending = new Promise((resolve) => { release = resolve; });
 	const context = {
@@ -418,9 +423,9 @@ for (const remote of [false, true]) test(`服務綁定衝突時使用 ports 邏�
 	const env = { ...f.env };
 	delete env.STEWARD_PORT;
 	delete env.STEWARD_TERMINAL_PORT;
-	const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", "--experimental-test-module-mocks", "--import", preload, join(ROOT, "src/main.ts")], { env, cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
+	const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", "--experimental-test-module-mocks", "--import", pathToFileURL(preload).href, join(ROOT, "src/main.ts")], { env, cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] });
 	const closed = new Promise((resolve) => child.once("close", resolve));
-	f.children.push({ child, closed });
+	f.children.push({ child, closed, stop: () => child.kill("SIGTERM") });
 	let output = "";
 	const resolved = new Promise((resolve) => {
 		const collect = (chunk) => { output += chunk; if (output.includes(remote ? "被另一個帳號占用" : "服務將以新埠重新啟動")) resolve(); };
