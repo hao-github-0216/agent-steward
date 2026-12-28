@@ -2,6 +2,7 @@
 import { tr } from "./i18n.ts";
 import { STORE_PATH } from "./config.ts";
 import { justAnswered } from "./followup.ts";
+import { startHerdrServer } from "./herdr.ts";
 import { notify } from "./notify.ts";
 import { pushText } from "./privacy.ts";
 import { cleanupPendingProjects, ensureSpecial, MISC_ROOT, OVERVIEW_ROOT } from "./projects.ts";
@@ -28,6 +29,9 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters
 		throw e;
 	}
 }) as typeof fetch;
+
+// 建立專案、派工都要靠 herdr server:沒開就先啟動
+if (startHerdrServer()) console.log("[herdr] server started");
 
 const store = new Store(STORE_PATH);
 cleanupPendingProjects(store);
