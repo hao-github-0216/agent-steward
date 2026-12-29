@@ -2328,16 +2328,19 @@ async function loadSetUpdate(force) { setUpdate = await fetch(`/api/settings/upd
 function aboutPane() {
 	const u = setUpdate;
 	const desktop = u?.desktop ?? setState.desktop;
+	const desktopUpdate = desktop ? u?.desktopUpdate : null;
 	const st = !u ? tr("檢查中…")
-		: u.hasUpdate ? `<b>${tr("有新版本 {version}", { version: esc(u.latest) })}</b>${u.url ? `(<a href="${esc(u.url)}" target="_blank" rel="noopener">${tr("更新內容")}</a>)` : ""}`
+		: desktopUpdate?.state === "downloading" ? tr("正在背景下載 v{version}", { version: esc((desktopUpdate.version || "").replace(/^v/, "")) })
+		: desktopUpdate?.state === "ready" ? tr("v{version} 已下載，重新啟動 App 就會更新", { version: esc((desktopUpdate.version || "").replace(/^v/, "")) })
+		: u.hasUpdate ? `<b>${tr("有新版本 {version}", { version: esc(u.latest) })}</b>${!desktop && u.url ? `(<a href="${esc(u.url)}" target="_blank" rel="noopener">${tr("更新內容")}</a>)` : ""}${desktop ? ` ${tr("App 會在背景下載")}` : ""}`
 		: u.error ? esc(u.error)
 		: u.dev ? tr("這是開發版,不會自動更新{value}", { value: u.latest ? tr("(最新發布版 {version})", { version: esc(u.latest) }) : "" })
 		: tr("已經是最新版");
 	return `<label class="field">${tr("目前版本")}<input type="text" readonly value="${esc(u?.current ?? "")}"></label>
 		<div class="hint">${st}</div>
 		${u?.integrity?.status === "modified" ? `<div class="hint">${tr("程式檔案和官方 {version} 版不同(共 {count} 個檔案)。如果不是你自己改的，請重新下載安裝。", { version: esc(u.current), count: u.integrity.counts.changed + u.integrity.counts.missing + u.integrity.counts.added })} <button class="small" id="updInstaller">${tr("下載 {version} 安裝檔", { version: esc(u.current) })}</button></div>` : ""}
-		${u?.notes && u.hasUpdate ? `<pre class="upd-notes">${esc(u.notes)}</pre>` : ""}
-		<div><button class="small" id="updCheck">${tr("檢查更新")}</button> ${desktop ? `<button class="small primary" id="updDesktop">${u?.hasUpdate ? tr("更新 App 到 {version}", { version: esc(u.latest) }) : tr("用 App 檢查更新")}</button>` : u?.hasUpdate ? `<button class="small primary" id="updGetApp">${tr("下載桌面 App")}</button>` : ""}</div>
+		${u?.notes && (u.hasUpdate || desktopUpdate?.version) ? `<pre class="upd-notes">${esc(u.notes)}</pre>` : ""}
+		<div>${desktopUpdate?.state === "ready" ? `<button class="small primary" id="updApply">${tr("立即重新啟動並更新")}</button>` : desktopUpdate?.state === "downloading" ? "" : `<button class="small" id="updCheck">${tr("檢查更新")}</button> ${desktop ? `<button class="small primary" id="updDesktop">${u?.hasUpdate ? tr("更新 App 到 {version}", { version: esc(u.latest) }) : tr("用 App 檢查更新")}</button>` : u?.hasUpdate ? `<button class="small primary" id="updGetApp">${tr("下載桌面 App")}</button>` : ""}`}</div>
 		<h4>${tr("第三方元件")}</h4>
 		<div class="hint">${tr("安裝程式會從各元件的官方來源下載這些軟體，並驗證 SHA-256。")}</div>
 		${u?.components ? u.components.map((c) => `<div>${esc(c.name)} ${esc(c.version)} · ${esc(c.license)} · ${(/^https?:\/\//i).test(c.home) ? `<a href="${esc(c.home)}" target="_blank" rel="noopener">${tr("首頁連結")}</a>` : esc(c.home)}</div>`).join("") : `<div class="hint">${u ? tr("無法載入第三方元件") : tr("讀取中…")}</div>`}
@@ -2913,6 +2916,11 @@ function renderSettings() {
 	$("updDesktop")?.addEventListener("click", async () => {
 		const r = await post("/api/desktop/update", {}).catch(() => ({ error: tr("連不上管家") }));
 		toast(r.error || tr("已請 App 檢查更新，請看 App 跳出的視窗"));
+	});
+	$("updApply")?.addEventListener("click", async () => {
+		if (!(await window.confirmBox(tr("重新啟動 App 並更新"), tr("App 會重新啟動，網頁終端機會斷線一次，herdr 裡的 agent 會繼續跑。"), tr("重新啟動")))) return;
+		const r = await post("/api/desktop/update", { apply: true }).catch(() => ({ error: tr("連不上管家") }));
+		toast(r.error || tr("App 正在重新啟動並更新"));
 	});
 	$("updGetApp")?.addEventListener("click", () => {
 		const u = setUpdate;

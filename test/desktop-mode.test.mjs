@@ -524,6 +524,126 @@ test("desktop update button posts no parameters and shows the App dialog message
 	}
 });
 
+async function updateApiFixture(t, desktop) {
+	const f = fixture(desktop);
+	const preload = join(f.home, "update-fetch.mjs");
+	writeFileSync(preload, `
+		const original = globalThis.fetch;
+		globalThis.fetch = (url, options) => String(url).startsWith("https://api.github.com/repos/")
+			? Promise.resolve(new Response(JSON.stringify({ tag_name: "v9.9.9", html_url: "https://example.invalid/release", body: "Release notes" })))
+			: original(url, options);
+	`);
+	f.env.NODE_OPTIONS = `${f.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(preload).href}`;
+	f.env.STEWARD_PORT = String(await unusedPort());
+	do { f.env.STEWARD_TERMINAL_PORT = String(await unusedPort()); } while (f.env.STEWARD_TERMINAL_PORT === f.env.STEWARD_PORT);
+	const proc = launch(t, "main.ts", f.env);
+	const base = `http://127.0.0.1:${f.env.STEWARD_PORT}`;
+	await waitFor(async () => {
+		if (proc.child.exitCode !== null) throw new Error(proc.output());
+		const response = await fetch(base + "/api/health", { signal: AbortSignal.timeout(500), headers: { connection: "close" } });
+		return response.ok;
+	});
+	const cookie = await localSession(base, f.data);
+	return { ...f, ...proc, base, cookie };
+}
+
+test("desktop update API accepts only check and apply commands", { timeout: 30_000 }, async (t) => {
+	const f = await updateApiFixture(t, true);
+	const request = (body) => fetch(f.base + "/api/desktop/update", { method: "POST", headers: { "content-type": "application/json", connection: "close", origin: f.base, cookie: f.cookie }, body: JSON.stringify(body) });
+	for (const body of [{ apply: false }, { foo: 1 }, [], [true], null, true, "apply", { apply: true, foo: 1 }, { apply: "true" }]) {
+		assert.equal((await request(body)).status, 400, JSON.stringify(body));
+	}
+	assert.doesNotMatch(f.output(), /"cmd":"update"/);
+	for (const body of [{}, { apply: true }]) {
+		const response = await request(body);
+		assert.equal(response.status, 200);
+		assert.deepEqual(await response.json(), { ok: true });
+	}
+	await waitFor(() => f.output().includes('@@desktop {"cmd":"update","apply":true}\n'));
+	const signals = f.output().split(/\r?\n/).filter((line) => line.startsWith("@@desktop ")).map((line) => JSON.parse(line.slice(10))).filter((signal) => signal.cmd === "update");
+	assert.deepEqual(signals, [{ cmd: "update" }, { cmd: "update", apply: true }]);
+	f.child.stdin.end();
+	assert.equal((await within(f.exited, 5000)).code, 0);
+});
+
+test("desktop update status reads idle, downloading and ready from isolated data", { timeout: 30_000 }, async (t) => {
+	const f = await updateApiFixture(t, true);
+	const stateFile = join(f.data, "desktop-state.json");
+	const status = async () => {
+		const response = await fetch(f.base + "/api/settings/update", { headers: { connection: "close", cookie: f.cookie } });
+		assert.equal(response.status, 200);
+		return response.json();
+	};
+	assert.deepEqual((await status()).desktopUpdate, { state: "idle" });
+	writeFileSync(stateFile, "broken json");
+	assert.deepEqual((await status()).desktopUpdate, { state: "idle" });
+	const now = Math.floor(Date.now() / 1000);
+	writeFileSync(stateFile, JSON.stringify({ updateDownloading: { version: "0.4.2", startedAt: now } }));
+	assert.deepEqual((await status()).desktopUpdate, { state: "downloading", version: "0.4.2" });
+	writeFileSync(stateFile, JSON.stringify({ updateDownloading: { version: "0.4.2", startedAt: now - 1801 } }));
+	assert.deepEqual((await status()).desktopUpdate, { state: "idle" });
+	const pending = { version: "0.4.2", file: "updates/0.4.2/update.tar.gz", signature: "test-only", notes: "Downloaded release notes", downloadedAt: now, notified: true };
+	writeFileSync(stateFile, JSON.stringify({ pendingUpdate: pending, updateDownloading: null }));
+	assert.deepEqual((await status()).desktopUpdate, { state: "idle" });
+	mkdirSync(join(f.data, "updates", "0.4.2"), { recursive: true });
+	writeFileSync(join(f.data, pending.file), "test artifact");
+	assert.deepEqual((await status()).desktopUpdate, { state: "ready", version: "0.4.2" });
+	writeFileSync(stateFile, JSON.stringify({ pendingUpdate: pending, updateDownloading: { version: "0.4.3", startedAt: now } }));
+	assert.deepEqual((await status()).desktopUpdate, { state: "ready", version: "0.4.2" });
+	writeFileSync(stateFile, JSON.stringify({ pendingUpdate: { ...pending, file: "../settings.json" } }));
+	assert.deepEqual((await status()).desktopUpdate, { state: "idle" });
+	f.child.stdin.end();
+	assert.equal((await within(f.exited, 5000)).code, 0);
+});
+
+test("service update API rejects apply and omits desktop update status", { timeout: 30_000 }, async (t) => {
+	const f = await updateApiFixture(t, false);
+	writeFileSync(join(f.data, "desktop-state.json"), JSON.stringify({ updateDownloading: { version: "0.4.2", startedAt: Math.floor(Date.now() / 1000) } }));
+	const response = await fetch(f.base + "/api/desktop/update", { method: "POST", headers: { "content-type": "application/json", connection: "close", origin: f.base, cookie: f.cookie }, body: '{"apply":true}' });
+	assert.equal(response.status, 404);
+	const status = await fetch(f.base + "/api/settings/update", { headers: { connection: "close", cookie: f.cookie } });
+	assert.equal(status.status, 200);
+	assert.equal(Object.hasOwn(await status.json(), "desktopUpdate"), false);
+	assert.doesNotMatch(f.output(), /@@desktop /);
+	f.child.kill("SIGTERM");
+	await within(f.exited, 5000);
+});
+
+test("desktop ready UI confirms before applying and never opens release notes externally", async () => {
+	for (const lang of ["zh-TW", "en"]) {
+		const f = uiFixture(true);
+		f.run(`setState.s.ui.lang = ${JSON.stringify(lang)}; setState.tab = "about"; setUpdate.desktopUpdate = { state: "ready", version: "0.4.2" }; setUpdate.notes = "<release notes>"; setUpdate.hasUpdate = false; window.confirmCalls = []; window.confirmBox = async (...args) => { window.confirmCalls.push(args); return false; }; renderSettings()`);
+		assert.ok(f.element("updApply"));
+		assert.match(f.modal.innerHTML, /0\.4\.2/);
+		assert.match(f.modal.innerHTML, /<pre class="upd-notes">&lt;release notes&gt;<\/pre>/);
+		assert.equal(f.element("updNotes"), null);
+		await f.element("updApply").onclick();
+		assert.equal(f.run("window.confirmCalls.length"), 1);
+		assert.match(f.run("window.confirmCalls[0][1]"), /herdr/);
+		assert.deepEqual(f.requests, []);
+		f.run("window.confirmBox = async (...args) => { window.confirmCalls.push(args); return true; }");
+		await f.element("updApply").onclick();
+		assert.equal(f.requests[0][0], "/api/desktop/update");
+		assert.equal(JSON.stringify(f.requests[0][1]), '{"apply":true}');
+		assert.equal(f.toasts.at(-1), lang === "en" ? "The App is restarting and updating" : "App 正在重新啟動並更新");
+		assert.deepEqual(f.openedUrls, []);
+	}
+});
+
+test("desktop update e2e accepts staged scenarios without relaxing port restrictions", async () => {
+	const { parseArgs } = await import("../desktop/scripts/update-e2e.mjs");
+	const args = ["--old-app", "/tmp/old.app", "--new", "/tmp/new.tar.gz", "--new-version", "0.0.2", "--key-file", "/tmp/test-only-key", "--port", "19341"];
+	assert.equal(parseArgs(args).scenario, undefined);
+	for (const scenario of ["accept", "stage-quit", "stage-apply", "tamper"]) assert.equal(parseArgs([...args, "--scenario", scenario]).scenario, scenario);
+	assert.throws(() => parseArgs([...args, "--scenario", "unknown"]), /--scenario/);
+	assert.throws(() => parseArgs([...args, "--scenario", "accept", "--scenario", "tamper"]), /duplicate/);
+	for (let port = 8780; port <= 8810; port++) {
+		const invalid = [...args];
+		invalid[invalid.length - 1] = String(port);
+		assert.throws(() => parseArgs([...invalid, "--scenario", "tamper"]), /8780/);
+	}
+});
+
 test("解析不了的網址回 400,服務不會當掉", async (t) => {
 	const f = await main(t, false);
 	const { connect } = await import("node:net");

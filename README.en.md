@@ -111,8 +111,10 @@ The language also applies to what the steward writes from then on: progress note
 ## Update and uninstall
 
 - **Update**: from v0.4.0, the App checks for new versions itself.
-  - It checks a few minutes after it starts, then once a day. When a new version is out, it asks first, and it downloads and installs only after you click "Update".
-  - Every update file must pass an update-signature check before it's installed. Only then does the App stop the services, install the new version, and restart itself. The web terminal disconnects once, and agents in herdr keep running.
+  - It checks a few minutes after it starts, then once a day. When a new version is out, the App downloads it in the background. The services keep running, and no window pops up to interrupt you.
+  - When the download is done, the App sends one notification, and the menu shows "Restart to update to vX". Settings → About shows the release notes and a "Restart and update now" button.
+  - If you'd rather not update now, that's fine: the next time you quit the App from the menu, or the next time you open it, it switches to the new version by itself.
+  - Every update file must pass an update-signature check before it's installed. The App checks the signature when it downloads the file and again before it installs it. If either check fails, it deletes the file and keeps the old version. To install, the App stops the services and installs the new version. When you update right away, it restarts itself; the web terminal disconnects once, and agents in herdr keep running.
   - Starting with the next release, updates on Windows need administrator rights, so a User Account Control prompt appears before installing. Click "Yes" to continue.
   - On Windows, if herdr is running, the update has to close all terminals and agents. The App explains this and asks first, so you can choose "Later" and update once your work is done.
   - You can also check by hand from "Check for updates…" in the menu or Settings → About. Settings → General turns off automatic checks.

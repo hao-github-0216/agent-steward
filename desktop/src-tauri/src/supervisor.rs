@@ -86,7 +86,10 @@ pub enum DesktopSignal {
         #[serde(default)]
         project: Option<String>,
     },
-    Update,
+    Update {
+        #[serde(default)]
+        apply: bool,
+    },
     Autostart {
         on: Option<bool>,
     },
@@ -774,8 +777,12 @@ fn handle_signal(app: &AppHandle, desktop: &Arc<Desktop>, signal: DesktopSignal)
                 }
             }
         }
-        DesktopSignal::Update => {
-            updater::request_check(app, desktop, updater::CheckMode::Manual);
+        DesktopSignal::Update { apply } => {
+            if apply {
+                updater::request_apply(app, desktop);
+            } else {
+                updater::request_check(app, desktop, updater::CheckMode::Manual);
+            }
         }
         DesktopSignal::Autostart { on } => {
             let on = on
@@ -1385,7 +1392,11 @@ mod tests {
     fn desktop_messages_require_the_prefix_and_valid_known_payloads() {
         assert_eq!(
             parse_signal(r#"@@desktop {"cmd":"update"}"#),
-            Some(DesktopSignal::Update)
+            Some(DesktopSignal::Update { apply: false })
+        );
+        assert_eq!(
+            parse_signal(r#"@@desktop {"cmd":"update","apply":true}"#),
+            Some(DesktopSignal::Update { apply: true })
         );
         assert_eq!(
             parse_signal(r#"@@desktop {"cmd":"autostart","on":false}"#),

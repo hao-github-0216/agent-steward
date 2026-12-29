@@ -112,7 +112,25 @@ pub fn refresh_menu(app: &AppHandle, desktop: &Desktop) -> tauri::Result<()> {
         view.autostart,
         None::<&str>,
     )?;
-    let updates = MenuItem::with_id(app, "updates", lang.text("updates"), true, None::<&str>)?;
+    let (update_id, update_label, update_enabled) =
+        if let Some(pending) = updater::ready_pending(&desktop.paths.data) {
+            (
+                "apply_update",
+                lang.text("update_ready_menu")
+                    .replace("{version}", &pending.version),
+                true,
+            )
+        } else if let Some(download) = updater::downloading(&desktop.paths.data) {
+            (
+                "updates",
+                lang.text("update_downloading_menu")
+                    .replace("{version}", &download.version),
+                false,
+            )
+        } else {
+            ("updates", lang.text("updates").into(), true)
+        };
+    let updates = MenuItem::with_id(app, update_id, update_label, update_enabled, None::<&str>)?;
     let about = MenuItem::with_id(app, "about", lang.text("about"), true, None::<&str>)?;
     let separator2 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", lang.text("quit"), true, None::<&str>)?;
@@ -267,6 +285,27 @@ pub fn request_quit(app: &AppHandle, desktop: &Arc<Desktop>, close_terminals: bo
     let desktop = desktop.clone();
     std::thread::spawn(move || {
         wait_for_shutdown(&desktop);
+        let services_stopped = *desktop.done.0.lock().unwrap();
+        if services_stopped {
+            desktop.log.write(
+                "desktop.log",
+                "App shutdown: services stopped; checking pending update",
+            );
+            if let Err(error) = updater::apply_pending(&app, &desktop, updater::ApplyWhen::Quit) {
+                desktop.log.write(
+                    "desktop.log",
+                    &format!("App update deferred on quit: {error}"),
+                );
+            }
+        } else {
+            desktop.log.write(
+                "desktop.log",
+                "App update deferred: services are still shutting down",
+            );
+        }
+        desktop
+            .log
+            .write("desktop.log", "App shutdown complete; preparing exit(0)");
         app.exit(0);
     });
 }
@@ -300,6 +339,9 @@ fn menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         }
         "updates" => {
             updater::request_check(app, &desktop, updater::CheckMode::Manual);
+        }
+        "apply_update" => {
+            updater::request_apply(app, &desktop);
         }
         "about" => {
             if let Err(error) = app.opener().open_path(
@@ -416,8 +458,23 @@ fn main() {
                 });
             }
             let autostart = std::env::args().any(|arg| arg == "--autostart");
-            supervisor::start(app.handle().clone(), desktop.clone(), rx, !autostart);
-            updater::start(app.handle().clone(), desktop, autostart);
+            let app_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                match updater::apply_pending(&app_handle, &desktop, updater::ApplyWhen::Startup) {
+                    Ok(true) => return,
+                    Ok(false) => (),
+                    Err(error) => desktop.log.write(
+                        "desktop.log",
+                        &format!("startup App update deferred: {error}"),
+                    ),
+                }
+                if desktop.stopping.load(Ordering::SeqCst) {
+                    mark_done(&desktop);
+                    return;
+                }
+                supervisor::start(app_handle.clone(), desktop.clone(), rx, !autostart);
+                updater::start(app_handle, desktop, autostart);
+            });
             Ok(())
         });
     let app = builder

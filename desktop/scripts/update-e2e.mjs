@@ -12,10 +12,11 @@ import { localCookie, isolatedEnv, pickPorts, isSafePort, isPathInside, safePath
 import { sign, manifest } from "./updater-artifacts.mjs";
 
 const exec = promisify(execFile);
-export const usage = `Usage: node desktop/scripts/update-e2e.mjs --old-app <old .app or setup.exe> --new <update artifact> --new-version <x.y.z> --key-file <test signing key> --port <manifest HTTP port>
+export const usage = `Usage: node desktop/scripts/update-e2e.mjs --old-app <old .app or setup.exe> --new <update artifact> --new-version <x.y.z> --key-file <test signing key> --port <manifest HTTP port> [--scenario accept|stage-quit|stage-apply|tamper]
 
 Run an isolated, signed desktop update test on macOS or Windows. No prompts.
-All five options are required. Ports 8780–8810 are forbidden.
+All five artifact/server options are required. The default scenario is accept.
+Staged scenarios use normal macOS signal shutdown. Ports 8780–8810 are forbidden.
 The old App must already embed this HTTP port's http://127.0.0.1:<port>/latest.json
 endpoint and the matching test public key through build --config. There are no
 runtime URL or public-key overrides. Use test builds and a test signing key only.
@@ -23,21 +24,23 @@ Temporary HOME, copied App, signed artifact, and logs are removed even on failur
 
 Examples:
   node desktop/scripts/update-e2e.mjs --old-app '/tmp/old/Agent Steward.app' --new /tmp/new/update.tar.gz --new-version 0.4.1 --key-file /tmp/updater-test-signing --port 19341
+  node desktop/scripts/update-e2e.mjs --old-app '/tmp/old/Agent Steward.app' --new /tmp/new/update.tar.gz --new-version 0.4.1 --key-file /tmp/updater-test-signing --port 19341 --scenario stage-quit
   node desktop/scripts/update-e2e.mjs --old-app C:\\test\\old-setup.exe --new C:\\test\\new-setup.exe --new-version 0.4.1 --key-file C:\\test\\updater-test-signing --port 19341`;
 
 export function parseArgs(args) {
 	if (args.length === 1 && ["--help", "-h"].includes(args[0])) return { help: true };
-	const names = { "--old-app": "oldApp", "--new": "newFile", "--new-version": "newVersion", "--key-file": "keyFile", "--port": "port" };
+	const names = { "--old-app": "oldApp", "--new": "newFile", "--new-version": "newVersion", "--key-file": "keyFile", "--port": "port", "--scenario": "scenario" };
 	const options = {};
 	for (let i = 0; i < args.length; i += 2) {
 		const name = names[args[i]];
 		if (!name || Object.hasOwn(options, name) || !args[i + 1] || args[i + 1].startsWith("--")) throw new Error(`Unknown, duplicate, or incomplete option: ${args[i]}. Use --help for examples.`);
 		options[name] = args[i + 1];
 	}
-	for (const [flag, name] of Object.entries(names)) if (!options[name]) throw new Error(`${flag} is required. Use --help for examples.`);
+	for (const [flag, name] of Object.entries(names)) if (name !== "scenario" && !options[name]) throw new Error(`${flag} is required. Use --help for examples.`);
 	if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(options.newVersion)) throw new Error("--new-version must be x.y.z (without a prefix or prerelease)");
 	if (!/^\d+$/.test(options.port) || !isSafePort(Number(options.port))) throw new Error("--port must be 1–65535, excluding 8780–8810");
 	options.port = Number(options.port);
+	if (options.scenario && !["accept", "stage-quit", "stage-apply", "tamper"].includes(options.scenario)) throw new Error("--scenario must be accept, stage-quit, stage-apply, or tamper");
 	return options;
 }
 
@@ -198,10 +201,11 @@ async function appVersion(appRoot, exe, options) {
 	return version;
 }
 
-export async function updateE2E({ oldApp, newFile, newVersion, keyFile, port }) {
+export async function updateE2E({ oldApp, newFile, newVersion, keyFile, port, scenario = "accept" }) {
 	// Validate direct callers as well as CLI users before creating any files.
-	({ oldApp, newFile, newVersion, keyFile, port } = parseArgs(["--old-app", oldApp, "--new", newFile, "--new-version", newVersion, "--key-file", keyFile, "--port", String(port)]));
+	({ oldApp, newFile, newVersion, keyFile, port, scenario } = parseArgs(["--old-app", oldApp, "--new", newFile, "--new-version", newVersion, "--key-file", keyFile, "--port", String(port), "--scenario", scenario]));
 	if (!["darwin", "win32"].includes(process.platform)) throw new Error("Update E2E requires macOS or Windows");
+	if (scenario !== "accept" && process.platform !== "darwin") throw new Error("Staged scenarios require macOS normal signal shutdown");
 	// The NSIS installer relaunches the updated App through nsis_tauri_utils::RunAsUser, which
 	// gives it the signed-in user's default environment instead of the temporary HOME. On
 	// Windows the updated App therefore uses the real profile, so only run on disposable CI runners.
@@ -241,7 +245,7 @@ export async function updateE2E({ oldApp, newFile, newVersion, keyFile, port }) 
 		if ((await Promise.all([...ports, port].map(portOpen))).some(Boolean)) throw new Error("A selected test port is already occupied; no process was stopped");
 		const env = isolatedEnv(process.env, home, ports);
 		for (const name of Object.keys(env)) if (/^TAURI_SIGNING_/i.test(name)) delete env[name];
-		Object.assign(env, { STEWARD_DESKTOP_UPDATE: "accept", STEWARD_DESKTOP_TAKEOVER: "decline" });
+		Object.assign(env, { STEWARD_DESKTOP_UPDATE: scenario === "accept" ? "accept" : "stage", STEWARD_DESKTOP_TAKEOVER: "decline" });
 		options = { cwd: home, env, encoding: "utf8", timeout: 10_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, signal: controller.signal };
 		for (const directory of [".agent-steward", "tmp", ".config", ".cache", ".local/share", ".local/state", "AppData/Roaming", "AppData/Local", "artifacts", "app"]) await mkdir(safePath(home, directory), { recursive: true });
 		await writeFile(safePath(home, ".agent-steward", "settings.json"), `${JSON.stringify({
@@ -283,7 +287,8 @@ export async function updateE2E({ oldApp, newFile, newVersion, keyFile, port }) 
 		if (interrupted) throw new Error("Update E2E interrupted");
 		if (!isPathInside(appRoot, await realpath(exe))) throw new Error("Installed main executable escaped the temporary App root");
 		if ((await appProcesses(appRoot, options)).length) throw new Error("Temporary App already has running processes");
-		if (await appVersion(appRoot, exe, options) === newVersion) throw new Error("Old App already has --new-version; an actual version change is required");
+		const oldVersion = await appVersion(appRoot, exe, options);
+		if (oldVersion === newVersion) throw new Error("Old App already has --new-version; an actual version change is required");
 		const out = await open(safePath(home, "app.stdout.log"), "a", 0o600);
 		const err = await open(safePath(home, "app.stderr.log"), "a", 0o600);
 		let child;
@@ -295,6 +300,96 @@ export async function updateE2E({ oldApp, newFile, newVersion, keyFile, port }) 
 		launched = true;
 		oldPid = child.pid;
 		console.log(`Update E2E: old PID ${oldPid}, service ports ${ports.join(", ")}, manifest port ${port}`);
+		const dataDir = safePath(home, ".agent-steward");
+		const stateFile = safePath(dataDir, "desktop-state.json");
+		const desktopLog = safePath(dataDir, "logs", "desktop.log");
+		const updatesDir = safePath(dataDir, "updates");
+		if (scenario !== "accept") {
+			let nextHealth = 0;
+			let healthSamples = 0;
+			let pending;
+			await waitFor("background download with uninterrupted health", 240_000, async () => {
+				if (spawnError) throw new Error("Old App failed to spawn");
+				if (Date.now() >= nextHealth) {
+					const ok = await healthy(ports[0], dataDir);
+					if (!ok && healthSamples) throw new Error("Desktop health failed during background download");
+					if (ok) healthSamples++;
+					nextHealth = Date.now() + 1000;
+				}
+				const log = await readFile(desktopLog, "utf8").catch(() => "");
+				if (log.includes("App services stopped for update")) throw new Error("Staging interrupted the running services");
+				const state = JSON.parse(await readFile(stateFile, "utf8").catch(() => "{}"));
+				pending = state.pendingUpdate;
+				return healthSamples >= 2 && log.includes("App update downloaded and signature verified") && pending?.version === newVersion && state.updateDownloading === null;
+			}, () => interrupted);
+			const pendingFile = safePath(dataDir, pending.file);
+			if (!isPathInside(updatesDir, pendingFile) || !isPathInside(updatesDir, await realpath(pendingFile)) || !(await stat(pendingFile)).size) throw new Error("Pending update is not a regular staged artifact");
+			if (await appVersion(appRoot, exe, options) !== oldVersion) throw new Error("Staging installed the update prematurely");
+			console.log(`PASS: ${scenario} staged ${newVersion}; ${healthSamples} successful health samples; services uninterrupted`);
+			if (scenario === "stage-apply") {
+				const response = await fetch(`http://127.0.0.1:${ports[0]}/api/desktop/update`, {
+					method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+					headers: { "content-type": "application/json", origin: `http://127.0.0.1:${ports[0]}`, cookie: await localCookie(ports[0], dataDir) },
+					body: JSON.stringify({ apply: true }),
+				});
+				if (response.status !== 200 || (await response.json()).ok !== true) throw new Error("Authenticated apply request failed");
+				console.log("PASS: authenticated apply request accepted");
+			} else {
+				if (scenario === "tamper") {
+					const file = await open(pendingFile, "r+");
+					try {
+						const byte = Buffer.alloc(1);
+						if ((await file.read(byte, 0, 1, 0)).bytesRead !== 1) throw new Error("Pending artifact is empty");
+						byte[0] ^= 1;
+						await file.write(byte, 0, 1, 0);
+						await file.sync();
+					} finally { await file.close(); }
+					console.log("PASS: changed one byte of the pending artifact while the App is running");
+				}
+				await stopProcess(appRoot, oldPid, "SIGTERM", options);
+				// App 正常結束時保留 herdr；先驗證其他程序與 port 都已關閉，再清理測試用 herdr。
+				const isHerdr = (entry) => /^herdr(\.exe)?$/i.test(basename(entry.exe));
+				await waitFor("staged App shutdown", 30_000, async () => (child.exitCode !== null || child.signalCode !== null) && !(await appProcesses(appRoot, options)).some((entry) => !isHerdr(entry)) && !(await Promise.all(ports.map(portOpen))).some(Boolean), () => interrupted);
+				const shutdownAt = Date.now();
+				if (child.exitCode !== 0 || child.signalCode !== null) throw new Error("App did not exit normally after SIGTERM");
+				const shutdownLog = await readFile(desktopLog, "utf8");
+				if (!shutdownLog.includes("App shutdown complete; preparing exit(0)")) throw new Error("Normal quit did not reach exit(0)");
+				if (JSON.parse(await readFile(stateFile, "utf8")).pendingUpdate || existsSync(updatesDir)) throw new Error("Quit left pending update files behind");
+				if (scenario === "tamper") {
+					if (!shutdownLog.includes("App update signature verification failed")) throw new Error("Quit did not reject the tampered signature");
+					if (shutdownLog.includes("installing verified App update") || await appVersion(appRoot, exe, options) !== oldVersion) throw new Error("Quit installed a tampered update");
+					console.log("PASS: normal quit rejected the tampered signature, removed pending files, and kept the old App");
+				} else {
+					if (await appVersion(appRoot, exe, options) !== newVersion) throw new Error("Normal quit did not install the staged update");
+					const completed = [...shutdownLog.matchAll(/\[(\d+)\] App update install completed \(Quit, (\d+) ms\)/g)].at(-1);
+					if (!completed) throw new Error("Quit did not log installation completion");
+					const exitDelay = shutdownAt - Number(completed[1]) * 1000;
+					if (exitDelay > 5000) throw new Error(`App took ${exitDelay}ms to exit after installation completed`);
+					console.log(`PASS: normal quit installed in ${completed[2]}ms, exited within ${exitDelay}ms after install, and removed pending files`);
+				}
+				for (const entry of (await appProcesses(appRoot, options)).filter(isHerdr)) await stopProcess(appRoot, entry.pid, "SIGTERM", options);
+				await waitFor("isolated herdr shutdown", 10_000, async () => !(await appProcesses(appRoot, options)).length, () => interrupted);
+				delete env.STEWARD_DESKTOP_UPDATE;
+				const stdout = await open(safePath(home, "app.stdout.log"), "a", 0o600);
+				const stderr = await open(safePath(home, "app.stderr.log"), "a", 0o600);
+				try {
+					child = spawn(exe, ["--autostart"], { cwd: home, env, stdio: ["ignore", stdout.fd, stderr.fd], windowsHide: true });
+					child.once("error", () => { spawnError = true; });
+				} finally { await Promise.all([stdout.close(), stderr.close()]); }
+			}
+		}
+		if (scenario === "tamper") {
+			await waitFor("tampered artifact rejection and old App Running", 90_000, async () => {
+				if (spawnError) throw new Error("Old App failed to restart");
+				const log = await readFile(desktopLog, "utf8").catch(() => "");
+				if (!log.includes("App update signature verification failed") || !log.includes("status: Running")) return false;
+				if (await appVersion(appRoot, exe, options) !== oldVersion || !await healthy(ports[0], dataDir)) return false;
+				if (JSON.parse(await readFile(stateFile, "utf8")).pendingUpdate || existsSync(updatesDir)) return false;
+				newPid = child.pid;
+				return (await appProcesses(appRoot, options)).some((entry) => entry.pid === newPid && ownsProcess(appRoot, entry));
+			}, () => interrupted);
+			console.log(`PASS: tampered signature rejected; version remains ${oldVersion}; pending removed; old App Running`);
+		} else {
 		// The App checks for updates after health is ready; do not trigger a second check.
 		await waitFor("updated App restart, version, isolated HOME, health, and terminal", 240_000, async () => {
 			if (spawnError) throw new Error("Old App failed to spawn");
@@ -321,6 +416,8 @@ export async function updateE2E({ oldApp, newFile, newVersion, keyFile, port }) 
 				return true;
 			} catch { return false; }
 		}, () => interrupted);
+		if (scenario !== "accept" && (JSON.parse(await readFile(stateFile, "utf8")).pendingUpdate || existsSync(updatesDir))) throw new Error("Updated App left pending update files behind");
+		}
 	} catch (error) {
 		failure = error;
 		console.error(`update-e2e: ${safeLog(error.message, secrets)}`);
@@ -390,7 +487,8 @@ export async function updateE2E({ oldApp, newFile, newVersion, keyFile, port }) 
 	}
 	if (interrupted) failure ||= new Error("Update E2E interrupted");
 	if (failure) throw new Error("Update E2E failed; see sanitized diagnostics above");
-	console.log(`PASS: updated to ${newVersion}; old PID ${oldPid}, new PID ${newPid}; isolated HOME, desktop health, terminal ready; no App processes, all three ports closed, temporary files removed`);
+	if (scenario === "tamper") console.log("PASS: tamper; old App usable; no App processes, all three ports closed, temporary files removed");
+	else console.log(`PASS: updated to ${newVersion}; old PID ${oldPid}, new PID ${newPid}; isolated HOME, desktop health, terminal ready; no App processes, all three ports closed, temporary files removed`);
 	return { version: newVersion, oldPid, newPid };
 }
 

@@ -976,9 +976,13 @@ export function startServer(store: Store, steward: Steward, watcher: Watcher, op
 				}
 				if (!auth.unlocked) return send(res, 401, { error: tr("已鎖定,請解鎖"), locked: true });
 				if (req.method === "POST" && path === "/api/desktop/update") {
-					const input = await body(req);
-					if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length) return send(res, 400, { error: tr("App 更新不接受參數") });
-					desktopSignal({ cmd: "update" });
+					let input: unknown;
+					try { input = await body(req); } catch { return send(res, 400, { error: tr("App 更新不接受參數") }); }
+					if (!input || typeof input !== "object" || Array.isArray(input)
+						|| !(Object.keys(input).length === 0 || (Object.keys(input).length === 1 && Object.hasOwn(input, "apply") && (input as { apply: unknown }).apply === true))) {
+						return send(res, 400, { error: tr("App 更新不接受參數") });
+					}
+					desktopSignal(Object.hasOwn(input, "apply") ? { cmd: "update", apply: true } : { cmd: "update" });
 					return send(res, 200, { ok: true });
 				}
 				if (req.method === "GET" && path === "/api/settings") {
